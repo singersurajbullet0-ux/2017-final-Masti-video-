@@ -7949,9 +7949,56 @@ export const syncMastiBaseUser = async (profileData: {
         name: mastiBashUserLabel,
         username: !isGenericHandle ? cleanHandle : undefined,
         bio: profileData.bio ?? '',
-        ...(validRemoteAvatar ? { avatarUrl: validRemoteAvatar } : {}),
+        ...(validRemoteAvatar
+          ? {
+              avatarUrl: validRemoteAvatar,
+              userAvatar: validRemoteAvatar,
+              profileImage: validRemoteAvatar,
+            }
+          : {}),
+        ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
         ...(socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
       };
+
+      const socialSyncPayload: Record<string, any> = {
+        email,
+        userEmail: email,
+        userId: targetUserId || email,
+        firebaseUid: profileData.firebaseUid || undefined,
+        userName: mastiBashUserLabel,
+        name: mastiBashUserLabel,
+        username: !isGenericHandle ? cleanHandle : undefined,
+        bio: profileData.bio ?? '',
+        ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
+      };
+      if (validRemoteAvatar) {
+        socialSyncPayload.userAvatar = validRemoteAvatar;
+        socialSyncPayload.avatarUrl = validRemoteAvatar;
+        socialSyncPayload.profileImage = validRemoteAvatar;
+      }
+      if (socialLinksPayload) {
+        socialSyncPayload.socialLinks = socialLinksPayload;
+      }
+
+      const emailSyncPayload: Record<string, any> | null = email
+        ? {
+            email,
+            firebaseUid: profileData.firebaseUid || undefined,
+            name: mastiBashUserLabel,
+            username: !isGenericHandle ? cleanHandle : undefined,
+            userName: mastiBashUserLabel,
+            bio: profileData.bio ?? '',
+            ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
+            ...(socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
+            ...(validRemoteAvatar
+              ? {
+                  avatarUrl: validRemoteAvatar,
+                  userAvatar: validRemoteAvatar,
+                  profileImage: validRemoteAvatar,
+                }
+              : {}),
+          }
+        : null;
 
       if (shouldEditProfileMe) {
         const profileMeResult = await sendSyncWithUsernameFallback(
@@ -7960,6 +8007,46 @@ export const syncMastiBaseUser = async (profileData: {
           requestHeaders,
           profileMePayload,
         );
+        const pUser =
+          profileMeResult.data?.user ||
+          profileMeResult.data?.profile ||
+          profileMeResult.data?.data?.user ||
+          profileMeResult.data?.data ||
+          null;
+        const pReturnedAvatar = String(
+          pUser?.avatarUrl || pUser?.profileImage || pUser?.userAvatar || '',
+        ).trim();
+        const avatarNotYetReflected = Boolean(
+          profileData.forceAvatarUpdate &&
+            validRemoteAvatar &&
+            pReturnedAvatar !== validRemoteAvatar,
+        );
+        // If PUT /profile/me fails OR doesn't echo back the newly uploaded DP,
+        // also sync via /api/v1/social/user/sync and /api/auth/email-sync so MastiBase
+        // persists avatarUrl across all profile/feed/social records.
+        if (!profileMeResult.ok || avatarNotYetReflected) {
+          const [sRes, eRes] = await Promise.all([
+            sendSyncWithUsernameFallback(
+              mastiEndpoints.auth.userSync,
+              'POST',
+              requestHeaders,
+              socialSyncPayload,
+            ),
+            emailSyncPayload
+              ? sendSyncWithUsernameFallback(
+                  mastiEndpoints.auth.emailSync,
+                  'POST',
+                  requestHeaders,
+                  emailSyncPayload,
+                )
+              : Promise.resolve(null),
+          ]);
+          return [sRes, eRes, profileMeResult] as [
+            { ok: boolean; status: number; data: any },
+            { ok: boolean; status: number; data: any } | null,
+            { ok: boolean; status: number; data: any },
+          ];
+        }
         return [
           { ok: false, status: 0, data: null },
           null,
@@ -7971,44 +8058,12 @@ export const syncMastiBaseUser = async (profileData: {
         ];
       }
 
-      const socialSyncPayload: Record<string, any> = {
-        email,
-        userEmail: email,
-        userId: targetUserId || email,
-        firebaseUid: profileData.firebaseUid || undefined,
-        userName: mastiBashUserLabel,
-        name: mastiBashUserLabel,
-        username: !isGenericHandle ? cleanHandle : undefined,
-        bio: profileData.bio ?? '',
-      };
-      if (validRemoteAvatar) {
-        socialSyncPayload.userAvatar = validRemoteAvatar;
-        socialSyncPayload.avatarUrl = validRemoteAvatar;
-        socialSyncPayload.profileImage = validRemoteAvatar;
-      }
-      if (socialLinksPayload) {
-        socialSyncPayload.socialLinks = socialLinksPayload;
-      }
-
       const socialPromise = sendSyncWithUsernameFallback(
         mastiEndpoints.auth.userSync,
         'POST',
         requestHeaders,
         socialSyncPayload,
       );
-
-      const emailSyncPayload: Record<string, any> | null = email
-        ? {
-            email,
-            firebaseUid: profileData.firebaseUid || undefined,
-            name: mastiBashUserLabel,
-            username: !isGenericHandle ? cleanHandle : undefined,
-            userName: mastiBashUserLabel,
-            bio: profileData.bio ?? '',
-            ...(socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
-            ...(validRemoteAvatar ? { avatarUrl: validRemoteAvatar, userAvatar: validRemoteAvatar } : {}),
-          }
-        : null;
 
       const emailPromise = emailSyncPayload
         ? sendSyncWithUsernameFallback(
@@ -9795,17 +9850,66 @@ export const uploadProfileImageToMastiBash = async (
       : '') ||
     userEmail.split('@')[0];
 
-  try {
-    const formData = new FormData();
-    formData.append('userEmail', userEmail);
-    formData.append('title', `Avatar - ${userLabel}`);
-    formData.append('description', '#avatar #dp #profile');
-    if (cleanUsername) formData.append('username', cleanUsername);
-    if (userLabel) formData.append('userName', userLabel);
-    if (handleWithAt) formData.append('userId', handleWithAt);
-    if (uploadIdentity?.firebaseUid) formData.append('firebaseUid', String(uploadIdentity.firebaseUid));
-    if (uploadIdentity?.mastiBaseUserId) formData.append('mastiBaseUserId', String(uploadIdentity.mastiBaseUserId));
+  const userSession = getMastiBaseUserSession({
+    uid: uploadIdentity?.firebaseUid || uploadIdentity?.accountId,
+    email: userEmail !== 'user@masti.in' ? userEmail : undefined,
+    mastiBaseUserId: uploadIdentity?.mastiBaseUserId,
+    userId: handleWithAt,
+  });
+  const storedMb = readMastiAuthStorage();
+  const effectiveBearer = String(
+    uploadIdentity?.token || userSession?.token || storedMb.token || uploadIdentity?.firebaseIdToken || '',
+  ).trim();
+  const effectiveUserApiKey = String(
+    uploadIdentity?.apiKey || userSession?.apiKey || storedMb.apiKey || '',
+  ).trim();
+  const effectiveOwnerHeader = String(
+    uploadIdentity?.mastiBaseUserId ||
+      userSession?.mastiBaseUserId ||
+      (userEmail && userEmail !== 'user@masti.in' ? userEmail : '') ||
+      uploadIdentity?.firebaseUid ||
+      '',
+  ).trim();
 
+  const extractUploadedAvatarUrl = (data: any): string => {
+    if (!data || typeof data !== 'object') return '';
+    const candidates: any[] = [
+      data,
+      data.data,
+      data.media,
+      data.file,
+      data.result,
+      Array.isArray(data.files) ? data.files[0] : null,
+      Array.isArray(data.media) ? data.media[0] : null,
+      Array.isArray(data.uploaded) ? data.uploaded[0] : null,
+      Array.isArray(data.results) ? data.results[0] : null,
+      Array.isArray(data.data) ? data.data[0] : null,
+      Array.isArray(data.data?.files) ? data.data.files[0] : null,
+      Array.isArray(data.data?.media) ? data.data.media[0] : null,
+      Array.isArray(data.data?.uploaded) ? data.data.uploaded[0] : null,
+    ];
+    for (const c of candidates) {
+      if (!c) continue;
+      if (typeof c === 'string' && c.trim()) {
+        const s = c.trim();
+        if (/^https?:\/\//i.test(s)) return s;
+        if (s.startsWith('/')) return `${MASTI_BASE_URL}${s}`;
+      }
+      if (typeof c === 'object') {
+        const raw = String(
+          c.secure_url || c.url || c.fileUrl || c.avatarUrl || c.thumbnailUrl || c.videoUrl || '',
+        ).trim();
+        if (raw) {
+          if (/^https?:\/\//i.test(raw)) return raw;
+          if (raw.startsWith('/')) return `${MASTI_BASE_URL}${raw}`;
+        }
+      }
+    }
+    return '';
+  };
+
+  let lastUploadError = '';
+  try {
     let blob: Blob | null = null;
     if (imageUri.startsWith('data:')) {
       const parts = imageUri.split(',');
@@ -9817,8 +9921,21 @@ export const uploadProfileImageToMastiBash = async (
       for (let i = 0; i < byteString.length; i++) ia[i] = byteString.charCodeAt(i);
       blob = new Blob([ia], { type: mime });
     } else {
-      blob = await (await fetch(imageUri)).blob();
+      try {
+        blob = await (await fetch(imageUri)).blob();
+      } catch (fetchErr) {
+        // On Capacitor Android, local file:// URIs must go through convertFileSrc
+        const convertFileSrc = (typeof window !== 'undefined' && (window as any).Capacitor?.convertFileSrc)
+          ? (window as any).Capacitor.convertFileSrc
+          : null;
+        if (convertFileSrc && /^(file|content):\/\//i.test(imageUri)) {
+          blob = await (await fetch(convertFileSrc(imageUri))).blob();
+        } else {
+          throw fetchErr;
+        }
+      }
     }
+
     if (blob && blob.size > 120_000 && typeof document !== 'undefined' && typeof window !== 'undefined') {
       try {
         const compressedBlob = await new Promise<Blob | null>((resolve) => {
@@ -9862,51 +9979,79 @@ export const uploadProfileImageToMastiBash = async (
         if (compressedBlob) blob = compressedBlob;
       } catch {}
     }
-    if (blob) formData.append('files', blob, 'avatar.jpg');
 
-    const res = await mastiFetch(mastiEndpoints.media.upload, {
-      method: 'POST',
-      omitContentType: true,
-      extraHeaders: {
-        ...(userEmail && userEmail !== 'user@masti.in' ? { 'x-user-id': userEmail } : {}),
-        ...(userLabel ? { 'x-user-name': userLabel } : {}),
-      },
-      body: formData,
-    });
-    const data = await res.json().catch(() => null);
-    const nested = data?.data || data?.media || {};
-    const uploadedUrl =
-      data?.secure_url ||
-      data?.url ||
-      data?.fileUrl ||
-      data?.avatarUrl ||
-      data?.thumbnailUrl ||
-      data?.videoUrl ||
-      nested?.secure_url ||
-      nested?.url ||
-      nested?.fileUrl ||
-      nested?.avatarUrl ||
-      nested?.thumbnailUrl ||
-      nested?.videoUrl ||
-      '';
-
-    if (res.ok && uploadedUrl && /^https?:\/\//i.test(uploadedUrl)) {
-      return {
-        success: true,
-        url: uploadedUrl,
-        secure_url: uploadedUrl,
-        avatarUrl: uploadedUrl,
-        uploadedToCloud: true,
-        accountId: userEmailOrAccountId,
-      };
+    if (blob && (!blob.type || /octet-stream/i.test(blob.type))) {
+      blob = new Blob([blob], { type: 'image/jpeg' });
     }
-    console.warn('[MastiBase API] Profile image upload non-ok/no-url:', res.status, data);
-  } catch (err) {
+    if (!blob || blob.size === 0) {
+      throw new Error('Selected image blob is empty');
+    }
+
+    const mimeExt = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+    const fileName = `avatar.${mimeExt}`;
+    const authExtraHeaders: Record<string, string> = {
+      ...(effectiveUserApiKey ? { 'x-api-key': effectiveUserApiKey } : {}),
+      ...(effectiveBearer ? { Authorization: `Bearer ${effectiveBearer}` } : {}),
+      ...(effectiveOwnerHeader ? { 'x-user-id': effectiveOwnerHeader } : {}),
+      ...(userLabel ? { 'x-user-name': userLabel } : {}),
+    };
+
+    const buildAvatarForm = (fileFieldName: 'files' | 'file') => {
+      const formData = new FormData();
+      formData.append('userEmail', userEmail);
+      formData.append('title', `Avatar - ${userLabel}`);
+      formData.append('description', '#avatar #dp #profile');
+      if (cleanUsername) formData.append('username', cleanUsername);
+      if (userLabel) formData.append('userName', userLabel);
+      if (handleWithAt) formData.append('userId', handleWithAt);
+      if (uploadIdentity?.firebaseUid) formData.append('firebaseUid', String(uploadIdentity.firebaseUid));
+      if (uploadIdentity?.mastiBaseUserId) formData.append('mastiBaseUserId', String(uploadIdentity.mastiBaseUserId));
+      formData.append(fileFieldName, blob!, fileName);
+      return formData;
+    };
+
+    const fieldAttempts: Array<'files' | 'file'> = ['files', 'file'];
+    for (let i = 0; i < fieldAttempts.length; i++) {
+      const fieldName = fieldAttempts[i];
+      const res = await mastiFetch(mastiEndpoints.media.upload, {
+        method: 'POST',
+        omitContentType: true,
+        extraHeaders: authExtraHeaders,
+        body: buildAvatarForm(fieldName),
+      });
+      const data = await res.json().catch(() => null);
+      const uploadedUrl = extractUploadedAvatarUrl(data);
+      if (res.ok && uploadedUrl && /^https?:\/\//i.test(uploadedUrl)) {
+        return {
+          success: true,
+          url: uploadedUrl,
+          secure_url: uploadedUrl,
+          avatarUrl: uploadedUrl,
+          uploadedToCloud: true,
+          accountId: userEmailOrAccountId,
+        };
+      }
+      lastUploadError = String(
+        data?.error || data?.message || `Upload failed (${res.status})`,
+      );
+      console.warn(
+        `[MastiBase API] Profile image upload (${fieldName}) non-ok/no-url:`,
+        res.status,
+        data,
+      );
+      // Only retry with alternate field name on 400/415/422 or 2xx-with-no-url
+      if (!(res.status === 400 || res.status === 415 || res.status === 422 || res.ok)) {
+        break;
+      }
+    }
+  } catch (err: any) {
+    lastUploadError = err?.message || 'Profile image upload failed';
     console.warn('[MastiBase API] Profile image upload failed, using local persistent URI:', err);
   }
 
   return {
     success: false,
+    error: lastUploadError || 'Profile photo upload failed',
     url: imageUri,
     secure_url: imageUri,
     avatarUrl: imageUri,

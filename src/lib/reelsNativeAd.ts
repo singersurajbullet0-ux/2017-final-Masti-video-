@@ -94,6 +94,12 @@ export interface ReelsNativeAdPluginInterface {
     bottomInsetDp?: number;
     statusBarInsetDp?: number;
   }): Promise<void>;
+  setVideoQualityPolicy(options: {
+    maxHeightPx: number;
+    maxBitrateBps: number;
+    mode: string;
+    forceLowest?: boolean;
+  }): Promise<void>;
   scrollToIndex(options: {
     tab: 'foryou' | 'following';
     index: number;
@@ -260,6 +266,7 @@ export const ReelsNativeAd = registerPlugin<ReelsNativeAdPluginInterface>('Reels
     async destroyAll() {},
     async syncFeedItems() {},
     async setFeedVisible() {},
+    async setVideoQualityPolicy() {},
     async scrollToIndex() {},
     async setInboxUnreadPill() {},
     async setPullToRefreshState() {},

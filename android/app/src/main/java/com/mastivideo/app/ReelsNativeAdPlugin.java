@@ -167,6 +167,10 @@ public class ReelsNativeAdPlugin extends Plugin {
     private boolean suppressPageCallback = false;
     private boolean wasFeedShown = false;
     private String lastActivatedTab = "";
+    private int pendingQualityMaxHeightPx = 720;
+    private int pendingQualityMaxBitrateBps = 2_800_000;
+    private String pendingQualityMode = "auto";
+    private boolean pendingQualityForceLowest = false;
 
     // Native Inbox unread pill rendered above viewportClipContainer so it never gets clipped by the feed
     private InboxUnreadPillView inboxUnreadPillView;
@@ -2994,7 +2998,12 @@ public class ReelsNativeAdPlugin extends Plugin {
     protected void handleOnResume() {
         super.handleOnResume();
         if (nativeFeedModeEnabled && nativeFeedVisible) {
-            runOnMainThread(this::activateCurrentPageForActiveTab);
+            runOnMainThread(() -> {
+                if (sharedPlayerPool != null && !nativeFeedBehindWebView) {
+                    sharedPlayerPool.resumeActiveIfNotUserPaused();
+                }
+                activateCurrentPageForActiveTab();
+            });
         }
     }
 
@@ -3141,6 +3150,33 @@ public class ReelsNativeAdPlugin extends Plugin {
                 updateActiveFeedVisibilityAndPlayback();
             } catch (Throwable err) {
                 Log.w(TAG, "setFeedVisible failed", err);
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setVideoQualityPolicy(final PluginCall call) {
+        final int maxHeightPx = call.getInt("maxHeightPx", 720);
+        final int maxBitrateBps = call.getInt("maxBitrateBps", 2_800_000);
+        final String mode = safeTrim(call.getString("mode", "auto"));
+        final boolean forceLowest = Boolean.TRUE.equals(call.getBoolean("forceLowest", false));
+        runOnMainThread(() -> {
+            try {
+                pendingQualityMaxHeightPx = maxHeightPx;
+                pendingQualityMaxBitrateBps = maxBitrateBps;
+                pendingQualityMode = mode.isEmpty() ? "auto" : mode;
+                pendingQualityForceLowest = forceLowest;
+                if (sharedPlayerPool != null) {
+                    sharedPlayerPool.applyVideoQualityPolicy(
+                        pendingQualityMaxHeightPx,
+                        pendingQualityMaxBitrateBps,
+                        pendingQualityMode,
+                        pendingQualityForceLowest
+                    );
+                }
+            } catch (Throwable err) {
+                Log.w(TAG, "setVideoQualityPolicy failed", err);
             }
             call.resolve();
         });
@@ -4000,6 +4036,12 @@ public class ReelsNativeAdPlugin extends Plugin {
 
         if (sharedPlayerPool == null) {
             sharedPlayerPool = new ReelsPlayerPool(activity.getApplicationContext());
+            sharedPlayerPool.applyVideoQualityPolicy(
+                pendingQualityMaxHeightPx,
+                pendingQualityMaxBitrateBps,
+                pendingQualityMode,
+                pendingQualityForceLowest
+            );
         }
 
         if (nativeFeedRoot == null) {
@@ -4516,6 +4558,12 @@ public class ReelsNativeAdPlugin extends Plugin {
             wasFeedShown = true;
             if (!sameVisiblePage) {
                 activatePagerAt(activePager, activeAdapter, curPos, activeFeedTab, deferUntilLayout);
+            } else if (
+                sharedPlayerPool != null &&
+                curItem != null &&
+                curItem.viewType == ReelsFeedModels.VIEW_TYPE_ORGANIC_VIDEO
+            ) {
+                sharedPlayerPool.ensurePlayingIfBound(curItem.id);
             }
         }
     }

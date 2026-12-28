@@ -207,9 +207,8 @@ const applyHlsPolicyCapping = (
       const forceDown = curLvl > capIdx || (curHeight > 0 && curHeight > policy.maxHeightPx + 24);
       const needsLevelSwap = curLvl !== targetIdx || (curHeight > 0 && Math.abs(curHeight - targetH) > 24);
       if (immediateSwitch && needsLevelSwap) {
-        // Live 4G <-> 5G switch: immediately swap the currently playing video's HLS level
-        // (flushes only unplayed forward buffer while keeping playback running seamlessly)
-        hls.currentLevel = targetIdx;
+        // Live 4G <-> 5G switch: queue the new HLS level for the next segment boundary
+        // without flushing the currently rendered decoder frame (prevents black flashes on Android WebView).
         hls.loadLevel = targetIdx;
         hls.nextLoadLevel = targetIdx;
         hls.nextLevel = targetIdx;

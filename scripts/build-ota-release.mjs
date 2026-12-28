@@ -117,8 +117,8 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
   process.exit(1);
 }
 
-let version = '1.0.10';
-let versionCode = 11;
+let version = '1.0.11';
+let versionCode = 12;
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
   if (pkg?.version) version = String(pkg.version).trim();
@@ -126,7 +126,7 @@ try {
 try {
   const gradle = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf-8');
   const vc = gradle.match(/versionCode\s+(\d+)/);
-  if (vc?.[1]) versionCode = Number(vc[1]) || 11;
+  if (vc?.[1]) versionCode = Number(vc[1]) || 12;
   const vn = gradle.match(/versionName\s+"([^"]+)"/);
   if (vn?.[1]) version = vn[1].trim();
 } catch {}

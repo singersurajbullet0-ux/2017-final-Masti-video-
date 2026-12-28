@@ -269,7 +269,10 @@ public final class ReelsFeedModels {
             if (viewType == VIEW_TYPE_OFFLINE_END) {
                 return true;
             }
-            return Objects.equals(videoUrl, o.videoUrl)
+            return Objects.equals(
+                    ReelsPlayerPool.stripAdaptiveQueryParams(videoUrl),
+                    ReelsPlayerPool.stripAdaptiveQueryParams(o.videoUrl)
+                )
                 && Objects.equals(thumbnailUrl, o.thumbnailUrl)
                 && Objects.equals(handle, o.handle)
                 && Objects.equals(avatarUrl, o.avatarUrl)
@@ -291,6 +294,22 @@ public final class ReelsFeedModels {
                 && hasStory == o.hasStory;
         }
 
+        public boolean onlyQualityUrlChanged(FeedPageItem o) {
+            if (o == null || viewType != VIEW_TYPE_ORGANIC_VIDEO || o.viewType != VIEW_TYPE_ORGANIC_VIDEO) {
+                return false;
+            }
+            if (!Objects.equals(stableKey, o.stableKey)) {
+                return false;
+            }
+            String a = ReelsPlayerPool.stripAdaptiveQueryParams(videoUrl);
+            String b = ReelsPlayerPool.stripAdaptiveQueryParams(o.videoUrl);
+            return !Objects.equals(a, b)
+                && Objects.equals(songAudioUrl, o.songAudioUrl)
+                && Objects.equals(title, o.title)
+                && Objects.equals(caption, o.caption)
+                && Objects.equals(linkCtaUrl, o.linkCtaUrl);
+        }
+
         public boolean onlySocialChanged(FeedPageItem o) {
             if (o == null || viewType != o.viewType || !Objects.equals(stableKey, o.stableKey)) {
                 return false;
@@ -299,7 +318,10 @@ public final class ReelsFeedModels {
                 return requiresSkip == o.requiresSkip && skipDelaySeconds == o.skipDelaySeconds;
             }
             if (viewType == VIEW_TYPE_ORGANIC_VIDEO) {
-                return Objects.equals(videoUrl, o.videoUrl)
+                return Objects.equals(
+                        ReelsPlayerPool.stripAdaptiveQueryParams(videoUrl),
+                        ReelsPlayerPool.stripAdaptiveQueryParams(o.videoUrl)
+                    )
                     && Objects.equals(songAudioUrl, o.songAudioUrl)
                     && Objects.equals(title, o.title)
                     && Objects.equals(caption, o.caption)

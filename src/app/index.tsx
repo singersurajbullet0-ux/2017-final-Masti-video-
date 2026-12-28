@@ -23648,10 +23648,14 @@ useEffect(() => {
       };
       void (async () => {
         try {
+          const fbTokenForUpload = (await getCurrentFirebaseIdToken().catch(() => null)) || undefined;
           const uploaded = await uploadProfileImageDeduped(
             uri,
             isMasterAdmin ? MASTER_CREATOR_ADMIN_EMAIL : effectiveEmail,
-            uploadIdentity,
+            {
+              ...uploadIdentity,
+              ...(fbTokenForUpload ? { firebaseIdToken: fbTokenForUpload } : {}),
+            },
           );
           if (appAuth.currentUser?.uid && appAuth.currentUser.uid !== accountId) return;
           if (latestPickedAvatarUriRef.current && latestPickedAvatarUriRef.current !== uri) return;
@@ -23690,7 +23694,7 @@ useEffect(() => {
             await saveProfileCoreRecord(accountId, {
               email: isMasterAdmin ? MASTER_CREATOR_ADMIN_EMAIL : effectiveEmail,
               profileImage: cloudUrl,
-              profileImageSyncPending: false,
+              profileImageSyncPending: true,
             });
             // If user already tapped "Save Profile", let saveProfileToMastiBase perform the
             // authoritative MastiBase profile sync with the latest form fields.
@@ -23718,7 +23722,7 @@ useEffect(() => {
             const syncedAvatar = await syncMastiBaseUser({
               email: isMasterAdmin ? MASTER_CREATOR_ADMIN_EMAIL : effectiveEmail,
               firebaseUid: accountId,
-              firebaseIdToken: (await getCurrentFirebaseIdToken()) || undefined,
+              firebaseIdToken: fbTokenForUpload || (await getCurrentFirebaseIdToken()) || undefined,
               mastiBaseUserId: latestMastiId,
               name: isMasterAdmin ? MASTER_CREATOR_ADMIN_DISPLAY_NAME : cleanDisplayName(latestFields.name),
               userName: latestHandle,
@@ -23736,17 +23740,20 @@ useEffect(() => {
                 whatsapp: String(latestFields.whatsapp || '').trim(),
               },
             });
+            const didSyncDpToServer = Boolean(syncedAvatar?.success);
             if (isMasterAdmin) {
               setMastiBaseUserId(MASTER_CREATOR_ADMIN_MASTIBASE_ID);
             } else if (syncedAvatar?.mastiBaseUserId) {
               setMastiBaseUserId(syncedAvatar.mastiBaseUserId);
-              void saveProfileCoreRecord(accountId, {
-                mastiBaseUserId: syncedAvatar.mastiBaseUserId,
-                profileImage: cloudUrl,
-                profileImageSyncPending: false,
-              }).catch(() => {});
             }
-            setProfileImageSyncPending(false);
+            void saveProfileCoreRecord(accountId, {
+              ...(syncedAvatar?.mastiBaseUserId && !isMasterAdmin
+                ? { mastiBaseUserId: syncedAvatar.mastiBaseUserId }
+                : {}),
+              profileImage: cloudUrl,
+              profileImageSyncPending: !didSyncDpToServer,
+            }).catch(() => {});
+            setProfileImageSyncPending(!didSyncDpToServer);
             const uploadedKeys = [
               accountId,
               effectiveEmail,
@@ -24195,12 +24202,16 @@ useEffect(() => {
         (profileImage && !/^https?:\/\//i.test(profileImage) && !/^\/assets\//i.test(profileImage)
           ? profileImage
           : '');
+      const fbTokenBeforeUpload = (await getCurrentFirebaseIdToken().catch(() => null)) || undefined;
       if (pendingLocalAvatar) {
         try {
           const uploaded = await uploadProfileImageDeduped(
             pendingLocalAvatar,
             email,
-            uploadIdentity,
+            {
+              ...uploadIdentity,
+              ...(fbTokenBeforeUpload ? { firebaseIdToken: fbTokenBeforeUpload } : {}),
+            },
           );
           const uploadedCloudUrl = uploaded?.secure_url || uploaded?.url || uploaded?.avatarUrl || '';
           if (uploaded?.uploadedToCloud !== false && uploadedCloudUrl && /^https?:\/\//i.test(uploadedCloudUrl)) {
@@ -24219,7 +24230,9 @@ useEffect(() => {
             } catch {}
           } else {
             avatarUrl = pendingLocalAvatar;
-            avatarUploadError = new Error('Could not upload profile photo to cloud storage');
+            avatarUploadError = new Error(
+              uploaded?.error || 'Could not upload profile photo to cloud storage',
+            );
           }
           try {
             await saveProfileCoreRecord(accountId, {
@@ -24586,12 +24599,18 @@ useEffect(() => {
       )));
       void refetchBackendVideos();
       void refreshOwnMastiBaseStatus(true);
-      if (avatarUploadError) {
-        console.warn('[Profile] MastiBash profile photo upload failed:', avatarUploadError);
-      }
       editProfileOriginalBioRef.current = null;
       setEditProfile(false);
-      showSuccessToast('Profile saved!');
+      if (avatarUploadError) {
+        const errMsg = avatarUploadError instanceof Error ? avatarUploadError.message : '';
+        console.warn('[Profile] MastiBase profile photo upload failed:', avatarUploadError);
+        Alert.alert(
+          'DP Upload Pending',
+          `DP phone me save hai, lekin MastiBase par upload nahi ho saka${errMsg ? ` (${errMsg})` : ''}. Net check karke dobara save karein.`,
+        );
+      } else {
+        showSuccessToast('Profile saved!');
+      }
     } catch (error: any) {
       if (deviceProfileSaved) {
         console.warn('[Profile] MastiBase sync failed after local save:', error);
@@ -40799,6 +40818,7 @@ setShowCamera(true);
     shareCounts,
     feedVideoQualityOverrides,
     mastiVideoQuality,
+    networkQualityTick,
     isVideoOwnedByCurrentUser,
     profileImage,
     publicProfileAvatarCache,
@@ -41020,6 +41040,63 @@ setShowCamera(true);
     topInsetForNativeFeed,
     bottomInsetForNativeFeed,
     statusBarInsetForNativeFeed,
+  ]);
+
+  // Push live 4G/5G/Data-Saver adaptive video quality policy directly to native Android ExoPlayer
+  useEffect(() => {
+    if (!useNativeAndroidFeed) return;
+    const activeVidId = currentVideoItem?.id ? String(currentVideoItem.id) : '';
+    const effQ = (activeVidId && feedVideoQualityOverrides[activeVidId]) || mastiVideoQuality;
+    const policy = evaluateNetworkQualityPolicy(activeVidId || undefined);
+
+    let maxHeightPx = policy.maxHeightPx;
+    let maxBitrateBps = policy.maxBitrate;
+    let mode: string = policy.mode;
+    let forceLowest =
+      policy.dataSaver ||
+      policy.targetQuality === '240p' ||
+      policy.targetQuality === '260p' ||
+      policy.mode === '2g' ||
+      policy.mode === '3g' ||
+      policy.mode === 'data_saver';
+
+    if (effQ && effQ !== 'auto') {
+      mode = String(effQ);
+      if (effQ === '240p' || effQ === '260p') {
+        maxHeightPx = 260;
+        maxBitrateBps = 450_000;
+        forceLowest = true;
+      } else if (effQ === '360p') {
+        maxHeightPx = 360;
+        maxBitrateBps = 950_000;
+        forceLowest = false;
+      } else if (effQ === '480p') {
+        maxHeightPx = 480;
+        maxBitrateBps = 1_500_000;
+        forceLowest = false;
+      } else if (effQ === '720p') {
+        maxHeightPx = 720;
+        maxBitrateBps = 2_800_000;
+        forceLowest = false;
+      } else if (effQ === '1080p') {
+        maxHeightPx = 1080;
+        maxBitrateBps = 5_000_000;
+        forceLowest = false;
+      }
+    }
+
+    void ReelsNativeAd.setVideoQualityPolicy({
+      maxHeightPx,
+      maxBitrateBps,
+      mode,
+      forceLowest,
+    }).catch(() => {});
+  }, [
+    useNativeAndroidFeed,
+    mastiVideoQuality,
+    networkQualityTick,
+    feedVideoQualityOverrides,
+    currentVideoItem?.id,
   ]);
 
   useEffect(() => {

@@ -88,6 +88,11 @@ public final class ReelsMediaCache {
         return new CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstreamFactory)
+            .setCacheKeyFactory(dataSpec -> {
+                if (dataSpec == null || dataSpec.uri == null) return "";
+                if (dataSpec.key != null) return dataSpec.key;
+                return ReelsPlayerPool.stripAdaptiveQueryParams(dataSpec.uri.toString());
+            })
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 

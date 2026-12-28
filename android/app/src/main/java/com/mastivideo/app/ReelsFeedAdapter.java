@@ -10,6 +10,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -41,6 +42,7 @@ import java.util.List;
 @SuppressWarnings("UnsafeOptInUsageError")
 public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     public static final String PAYLOAD_SOCIAL = "payload_social";
+    public static final String PAYLOAD_QUALITY = "payload_quality";
 
     public interface FeedHostCallbacks {
         void onOrganicAction(ReelsFeedModels.FeedPageItem item, String action);
@@ -147,7 +149,12 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
 
             @Override
             public Object getChangePayload(int oldItemPosition, int newItemPosition) {
-                if (oldList.get(oldItemPosition).onlySocialChanged(newList.get(newItemPosition))) {
+                ReelsFeedModels.FeedPageItem oldItem = oldList.get(oldItemPosition);
+                ReelsFeedModels.FeedPageItem newItem = newList.get(newItemPosition);
+                if (oldItem.onlyQualityUrlChanged(newItem)) {
+                    return PAYLOAD_QUALITY;
+                }
+                if (oldItem.onlySocialChanged(newItem)) {
                     return PAYLOAD_SOCIAL;
                 }
                 return null;
@@ -195,6 +202,19 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (!payloads.isEmpty() && payloads.contains(PAYLOAD_QUALITY)) {
+            ReelsFeedModels.FeedPageItem item = items.get(position);
+            boolean isActive = position == activeAdapterPosition && feedVisible;
+            if (holder instanceof OrganicVideoViewHolder) {
+                OrganicVideoViewHolder vh = (OrganicVideoViewHolder) holder;
+                vh.boundItem = item;
+                vh.bindSocialAndMetadataOnly(item);
+                if (isActive && playerPool != null) {
+                    playerPool.switchActiveVideoUrlSeamlessly(item.id, item.videoUrl);
+                }
+                return;
+            }
+        }
         if (!payloads.isEmpty() && payloads.contains(PAYLOAD_SOCIAL)) {
             ReelsFeedModels.FeedPageItem item = items.get(position);
             boolean isActive = position == activeAdapterPosition && feedVisible;
@@ -575,6 +595,36 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
             textureView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
                 if (videoWidth > 0 && videoHeight > 0 && (r - l) > 0 && (b - t) > 0) {
                     ReelsPlayerPool.applyVideoCoverTransform(textureView, videoWidth, videoHeight);
+                }
+            });
+            textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
+                    if (boundItem != null && activeOrganicHolder == OrganicVideoViewHolder.this && playerPool != null) {
+                        playerPool.rebindTextureViewIfActive(boundItem.id, textureView);
+                    }
+                    if (videoWidth > 0 && videoHeight > 0 && width > 0 && height > 0) {
+                        ReelsPlayerPool.applyVideoCoverTransform(textureView, videoWidth, videoHeight);
+                    }
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
+                    if (videoWidth > 0 && videoHeight > 0 && width > 0 && height > 0) {
+                        ReelsPlayerPool.applyVideoCoverTransform(textureView, videoWidth, videoHeight);
+                    }
+                }
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
+                    if (playerPool != null) {
+                        playerPool.detachTextureView(textureView);
+                    }
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {
                 }
             });
             root.addView(textureView, new FrameLayout.LayoutParams(
@@ -1242,7 +1292,7 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
                 mainHandler.removeCallbacks(showSpinnerDelayedRunnable);
                 mainHandler.removeCallbacks(showStallSkeletonRunnable);
                 if (!callbacks.isInitialLaunchSkeletonActive()) {
-                    mainHandler.postDelayed(showStallSkeletonRunnable, 280L);
+                    mainHandler.postDelayed(showStallSkeletonRunnable, 1800L);
                 }
             }
         }
@@ -1267,9 +1317,9 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
                 if (!callbacks.isInitialLaunchSkeletonActive()) {
                     if (!firstFrameRendered) {
                         mainHandler.removeCallbacks(showStallSkeletonRunnable);
-                        mainHandler.postDelayed(showStallSkeletonRunnable, 280L);
+                        mainHandler.postDelayed(showStallSkeletonRunnable, 1800L);
                     } else {
-                        mainHandler.postDelayed(showSpinnerDelayedRunnable, 320L);
+                        mainHandler.postDelayed(showSpinnerDelayedRunnable, 450L);
                     }
                 }
             } else if (!buffering) {

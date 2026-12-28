@@ -9,8 +9,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const readAppVersionMeta = () => {
-  let version = '1.0.10';
-  let versionCode = 11;
+  let version = '1.0.11';
+  let versionCode = 12;
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
     if (pkg?.version) version = String(pkg.version).trim();
@@ -18,7 +18,7 @@ const readAppVersionMeta = () => {
   try {
     const gradle = fs.readFileSync(path.resolve(__dirname, 'android/app/build.gradle'), 'utf-8');
     const vcMatch = gradle.match(/versionCode\s+(\d+)/);
-    if (vcMatch?.[1]) versionCode = Number(vcMatch[1]) || 11;
+    if (vcMatch?.[1]) versionCode = Number(vcMatch[1]) || 12;
     const vnMatch = gradle.match(/versionName\s+"([^"]+)"/);
     if (vnMatch?.[1]) version = vnMatch[1].trim();
   } catch {}

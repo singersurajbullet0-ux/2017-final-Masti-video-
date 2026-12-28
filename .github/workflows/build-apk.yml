@@ -29,11 +29,17 @@ jobs:
 
       - name: Build Web Application
         env:
+          CAPACITOR_BUILD: 'true'
+          MASTI_BASE_URL: ${{ vars.MASTI_BASE_URL || secrets.MASTI_BASE_URL || 'https://mastibase8.lovable.app' }}
+          MASTI_API_KEY: ${{ secrets.MASTI_API_KEY }}
           VITE_GITHUB_REPO: ${{ github.repository }}
           VITE_LIVE_UPDATE_URL: ${{ vars.LIVE_UPDATE_URL || secrets.APP_URL || 'https://ais-pre-zlflou53lbz37utakjbhj7-709272842692.asia-east1.run.app' }}
         run: npm run build
 
       - name: Prepare Android Project & Resources
+        env:
+          MASTI_BASE_URL: ${{ vars.MASTI_BASE_URL || secrets.MASTI_BASE_URL || 'https://mastibase8.lovable.app' }}
+          MASTI_API_KEY: ${{ secrets.MASTI_API_KEY }}
         run: node scripts/prepare-android.js
 
       - name: Sync Capacitor Android Project
@@ -52,6 +58,9 @@ jobs:
           echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --include_preview "platforms;android-36" "build-tools;36.0.0" || true
 
       - name: Re-apply Android Config & SDK Path
+        env:
+          MASTI_BASE_URL: ${{ vars.MASTI_BASE_URL || secrets.MASTI_BASE_URL || 'https://mastibase8.lovable.app' }}
+          MASTI_API_KEY: ${{ secrets.MASTI_API_KEY }}
         run: node scripts/prepare-android.js
 
 
@@ -142,9 +151,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
-          tag_name: v1.0.10
-          name: "Masti Video Release v1.0.10"
-          body: "Signed Release APK & Play Store AAB for Masti Video v1.0.10."
+          tag_name: v1.0.11
+          name: "Masti Video Release v1.0.11"
+          body: "Signed Release APK & Play Store AAB for Masti Video v1.0.11."
           draft: false
           prerelease: false
           files: build-output/*

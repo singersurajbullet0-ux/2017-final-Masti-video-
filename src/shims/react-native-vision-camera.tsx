@@ -70,9 +70,11 @@ const CameraBase = forwardRef<any, any>(
       durationMs: 330,
     });
     const lastImperativeZoomAtRef = useRef(0);
-    const hwZoomCapsRef = useRef<{ min: number; max: number; base1x: number; ultraWideMin: number; maxRange: number; minNorm: number } | null>(null);
+    const prevZoomPropRef = useRef(Number(zoom) || 0);
+    const hwZoomCapsRef = useRef<{ min: number; max: number; step: number; base1x: number; ultraWideMin: number; maxRange: number; minNorm: number } | null>(null);
     const hwZoomSupportedRef = useRef(false);
     const hwZoomInFlightRef = useRef(false);
+    const hwZoomConsecFailuresRef = useRef(0);
     const hwZoomReqSeqRef = useRef(0);
     const hwZoomWatchdogRef = useRef<any>(null);
     const lastSentHwNormZoomRef = useRef(-999);
@@ -106,18 +108,18 @@ const CameraBase = forwardRef<any, any>(
       const caps = hwZoomCapsRef.current;
       if (!caps) return 1;
       const clamped = Math.max(caps.minNorm, Math.min(1, normalizedZoom));
+      let rawZoom: number;
       if (clamped < 0 && caps.minNorm < 0 && caps.ultraWideMin < caps.base1x) {
         const frac = Math.max(0, Math.min(1, -clamped / Math.abs(caps.minNorm)));
-        return Math.max(
-          caps.min,
-          Math.min(caps.base1x, caps.base1x * Math.pow(caps.ultraWideMin / caps.base1x, frac)),
-        );
+        rawZoom = caps.base1x * Math.pow(caps.ultraWideMin / caps.base1x, frac);
+      } else {
+        const posT = Math.max(0, Math.min(1, clamped));
+        rawZoom = caps.base1x * Math.pow(caps.maxRange / Math.max(0.1, caps.base1x), posT);
       }
-      const posT = Math.max(0, Math.min(1, clamped));
-      return Math.max(
-        caps.min,
-        Math.min(caps.max, caps.base1x * Math.pow(caps.maxRange / Math.max(0.1, caps.base1x), posT)),
-      );
+      if (caps.step > 0 && caps.step < 0.5) {
+        rawZoom = caps.min + Math.round((rawZoom - caps.min) / caps.step) * caps.step;
+      }
+      return Number(Math.max(caps.min, Math.min(caps.max, rawZoom)).toFixed(4));
     };
 
     // Instagram Reels-like deceleration curve: cubic-bezier(0.22, 1, 0.36, 1)
@@ -188,24 +190,32 @@ const CameraBase = forwardRef<any, any>(
       if (hwZoomWatchdogRef.current) {
         clearTimeout(hwZoomWatchdogRef.current);
       }
-      // Watchdog prevents zoom lockup if phone's Camera2 HAL stalls during a CPU hang
+      // Watchdog prevents zoom lockup if phone's Camera2 HAL stalls briefly
       hwZoomWatchdogRef.current = setTimeout(() => {
         hwZoomWatchdogRef.current = null;
         if (hwZoomReqSeqRef.current !== reqSeq || !hwZoomInFlightRef.current) return;
         hwZoomInFlightRef.current = false;
-        const desiredNorm = zoomAnimRef.current.active ? renderedZoomRef.current : targetZoomRef.current;
+        const desiredNorm = renderedZoomRef.current;
         if (Math.abs(desiredNorm - lastSentHwNormZoomRef.current) > 0.002) {
           flushHardwareZoom(desiredNorm);
         }
-      }, 380);
+      }, 320);
 
       (videoTrack as any)
         .applyConstraints({ advanced: [{ zoom: hwZoom }] })
+        .then(() => {
+          if (hwZoomReqSeqRef.current !== reqSeq) return;
+          hwZoomConsecFailuresRef.current = 0;
+        })
         .catch(() => {
           if (hwZoomReqSeqRef.current !== reqSeq) return;
-          hwZoomSupportedRef.current = false;
-          if (videoRef.current) {
-            videoRef.current.style.transform = buildVideoTransform(renderedZoomRef.current);
+          hwZoomConsecFailuresRef.current += 1;
+          // Only fall back to CSS transform after repeated failures so one transient HAL busy error never snaps preview
+          if (hwZoomConsecFailuresRef.current >= 3) {
+            hwZoomSupportedRef.current = false;
+            if (videoRef.current) {
+              videoRef.current.style.transform = buildVideoTransform(renderedZoomRef.current);
+            }
           }
         })
         .finally(() => {
@@ -215,7 +225,7 @@ const CameraBase = forwardRef<any, any>(
             hwZoomWatchdogRef.current = null;
           }
           hwZoomInFlightRef.current = false;
-          // During an eased transition, track the current interpolated frame; during live gestures, catch straight up to target.
+          if (!hwZoomSupportedRef.current) return;
           const desiredNorm = zoomAnimRef.current.active ? renderedZoomRef.current : targetZoomRef.current;
           const nextHw = normToHardwareZoom(desiredNorm);
           const needsFinalBoundaryFlush =
@@ -233,7 +243,7 @@ const CameraBase = forwardRef<any, any>(
       const current = renderedZoomRef.current;
 
       if (animated && Math.abs(target - current) > 0.001) {
-        const clampedDuration = Math.max(240, Math.min(400, durationMs));
+        const clampedDuration = Math.max(240, Math.min(380, durationMs));
         zoomAnimRef.current = {
           active: true,
           startZoom: current,
@@ -243,9 +253,6 @@ const CameraBase = forwardRef<any, any>(
         };
       } else {
         zoomAnimRef.current.active = false;
-        if (hwZoomSupportedRef.current) {
-          flushHardwareZoom(target);
-        }
       }
 
       if (zoomRafIdRef.current !== null) return;
@@ -256,9 +263,9 @@ const CameraBase = forwardRef<any, any>(
         const now = typeof rafNow === 'number' && rafNow > 0 ? rafNow : getNowMs();
         const prevFrameAt = lastZoomFrameAtRef.current || now;
         lastZoomFrameAtRef.current = now;
-        // Clamp per-frame delta so a brief phone hang never causes an abrupt 1-frame teleport jump
+        // Clamp per-frame delta so brief frame drops glide instead of teleporting
         const rawDeltaMs = Math.max(1, now - prevFrameAt);
-        const clampedDeltaMs = Math.min(48, rawDeltaMs);
+        const clampedDeltaMs = Math.min(32, rawDeltaMs);
         const dtSec = clampedDeltaMs / 1000;
 
         const anim = zoomAnimRef.current;
@@ -281,8 +288,8 @@ const CameraBase = forwardRef<any, any>(
           if (Math.abs(diff) <= 0.0008) {
             next = targetNow;
           } else {
-            // Frame-rate-independent exponential smoothing (~96% settled in ~90ms across 60Hz/120Hz)
-            const alpha = 1 - Math.exp(-36 * dtSec);
+            // Frame-rate-independent exponential smoothing (~97% settled in ~85ms across 60Hz/120Hz)
+            const alpha = 1 - Math.exp(-42 * dtSec);
             next = renderedZoomRef.current + diff * alpha;
             if (Math.abs(targetNow - next) <= 0.0008) {
               next = targetNow;
@@ -295,8 +302,8 @@ const CameraBase = forwardRef<any, any>(
         renderedZoomRef.current = next;
 
         if (hwZoomSupportedRef.current) {
-          // Drive native hardware camera zoom frame-by-frame during eased animations, or straight to target on finish/drag
-          flushHardwareZoom(anim.active ? next : targetNow);
+          // Drive native hardware camera zoom using smoothed frame-by-frame interpolation
+          flushHardwareZoom(next);
         } else if (videoRef.current) {
           videoRef.current.style.transform = buildVideoTransform(next);
         }
@@ -985,17 +992,20 @@ const CameraBase = forwardRef<any, any>(
           if (caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
             const base1x = caps.zoom.min <= 1 && caps.zoom.max >= 1 ? 1 : caps.zoom.min;
             const ultraWideMin = caps.zoom.min < base1x ? Math.max(caps.zoom.min, 0.5) : base1x;
-            const maxRange = Math.min(caps.zoom.max, Math.max(base1x * 6, 6));
+            const maxRange = Math.min(caps.zoom.max, Math.max(base1x * 4.5, 4.5));
+            const step = typeof caps.zoom.step === 'number' && caps.zoom.step > 0 ? caps.zoom.step : 0;
             const minNorm = ultraWideMin < base1x ? -0.35 : 0;
             hwZoomCapsRef.current = {
               min: caps.zoom.min,
               max: caps.zoom.max,
+              step,
               base1x,
               ultraWideMin,
               maxRange,
               minNorm,
             };
             hwZoomSupportedRef.current = true;
+            hwZoomConsecFailuresRef.current = 0;
             onZoomCapabilitiesRef.current?.({
               minNorm,
               minDisplayZoom: ultraWideMin,
@@ -1169,13 +1179,16 @@ const CameraBase = forwardRef<any, any>(
     }, [isTorchOn, isStreamReady, facing]);
 
     useEffect(() => {
-      // Never let throttled React state re-renders pull active live gestures or eased zoom transitions backwards
-      if (zoomAnimRef.current.active || Date.now() - lastImperativeZoomAtRef.current < 480) return;
-      const normalized = clampNormZoom(zoom);
+      const nextProp = Number(zoom) || 0;
+      if (Math.abs(nextProp - prevZoomPropRef.current) <= 0.001) return;
+      prevZoomPropRef.current = nextProp;
+      // Never let React prop updates pull active live gestures or eased zoom transitions backwards
+      if (zoomAnimRef.current.active || Date.now() - lastImperativeZoomAtRef.current < 800) return;
+      const normalized = clampNormZoom(nextProp);
       if (Math.abs(targetZoomRef.current - normalized) > 0.001) {
         const shouldAnimate = Math.abs(normalized - renderedZoomRef.current) > 0.08;
         targetZoomRef.current = normalized;
-        scheduleZoomAnimation(shouldAnimate, 330);
+        scheduleZoomAnimation(shouldAnimate, 320);
       }
     }, [zoom]);
 

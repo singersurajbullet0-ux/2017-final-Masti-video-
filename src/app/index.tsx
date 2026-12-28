@@ -5133,6 +5133,13 @@ const RecordProgressRing = React.memo(({
         viewBox={`0 0 ${size} ${size}`}
         style={{ transform: 'rotate(-90deg)', display: 'block', willChange: 'auto' }}
       >
+        <defs>
+          <linearGradient id="mastiIgRecGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#D300C5" />
+            <stop offset="50%" stopColor="#FF0069" />
+            <stop offset="100%" stopColor="#FF7A00" />
+          </linearGradient>
+        </defs>
         <circle
           cx={size / 2}
           cy={size / 2}
@@ -5147,7 +5154,7 @@ const RecordProgressRing = React.memo(({
           cy={size / 2}
           r={r}
           fill="none"
-          stroke="#FF2D55"
+          stroke="url(#mastiIgRecGrad)"
           strokeWidth={strokeWidth}
           strokeLinecap="round"
           strokeDasharray={circ}
@@ -15489,6 +15496,8 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
 
   // Refs for camera gestures
   const cameraZoomRef = useRef(0);
+  const cameraMinZoomNormRef = useRef(0);
+  const cameraZoomRangeRef = useRef({ minNorm: 0, minDisplayZoom: 1, baseDisplayZoom: 1, maxDisplayZoom: 3.5 });
   const pinchInitialDistanceRef = useRef(0);
   const zoomLabelTimerRef = useRef<any>(null);
   const zoomStateSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -15506,25 +15515,42 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
   const cameraGestureOverlayRef = useRef<any>(null);
   const cameraTapStartRef = useRef<{ time: number; x: number; y: number } | null>(null);
 
+  const handleCameraZoomCapabilities = useCallback((caps: {
+    minNorm: number;
+    minDisplayZoom: number;
+    baseDisplayZoom: number;
+    maxDisplayZoom: number;
+  }) => {
+    cameraMinZoomNormRef.current = caps.minNorm;
+    cameraZoomRangeRef.current = caps;
+    if (cameraZoomRef.current < caps.minNorm) {
+      cameraZoomRef.current = caps.minNorm;
+      setCameraZoom(caps.minNorm);
+    }
+  }, []);
+
   const applyLiveCameraZoom = useCallback((nextZoom: number, forceStateSync = false) => {
-    const rawClamped = Math.max(0, Math.min(1, Number(nextZoom) || 0));
-    const prevZoom = cameraZoomRef.current;
-    // Gentle EMA low-pass smoothing removes finger jitter while staying super responsive
-    const smoothed = forceStateSync || rawClamped === 0 || rawClamped === 1
-      ? rawClamped
-      : prevZoom + (rawClamped - prevZoom) * 0.42;
-    const snapped = smoothed < 0.012 ? 0 : smoothed > 0.992 ? 1 : smoothed;
+    const minNorm = cameraMinZoomNormRef.current;
+    const clamped = Math.max(minNorm, Math.min(1, Number(nextZoom) || 0));
+    const snapped =
+      forceStateSync && Math.abs(clamped) < 0.008
+        ? 0
+        : clamped < minNorm + 0.002
+          ? minNorm
+          : clamped > 0.996
+            ? 1
+            : clamped;
     cameraZoomRef.current = snapped;
 
-    // Drive Camera zoom at 60fps without waiting on full HomeScreen React re-renders.
+    // Pass exact target to CameraBase; CameraBase runs a single critically-damped 60/120fps RAF spring.
     try {
       (cameraRef.current as any)?.setZoom?.(snapped);
     } catch {}
 
     const now = Date.now();
-    const isBoundary = snapped === 0 || snapped === 1;
+    const isBoundary = snapped === minNorm || snapped === 0 || snapped === 1;
 
-    if (forceStateSync || isBoundary || now - lastZoomStateSyncAtRef.current >= 110) {
+    if (forceStateSync || isBoundary || now - lastZoomStateSyncAtRef.current >= 90) {
       if (zoomStateSyncTimerRef.current) {
         clearTimeout(zoomStateSyncTimerRef.current);
         zoomStateSyncTimerRef.current = null;
@@ -15532,7 +15558,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
       lastZoomStateSyncAtRef.current = now;
       setCameraZoom(snapped);
     } else if (!zoomStateSyncTimerRef.current) {
-      const waitMs = Math.max(24, 110 - (now - lastZoomStateSyncAtRef.current));
+      const waitMs = Math.max(20, 90 - (now - lastZoomStateSyncAtRef.current));
       zoomStateSyncTimerRef.current = setTimeout(() => {
         zoomStateSyncTimerRef.current = null;
         lastZoomStateSyncAtRef.current = Date.now();
@@ -15540,7 +15566,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
       }, waitMs);
     }
 
-    if (forceStateSync || now - lastZoomLabelRefreshAtRef.current >= 160) {
+    if (forceStateSync || now - lastZoomLabelRefreshAtRef.current >= 140) {
       lastZoomLabelRefreshAtRef.current = now;
       setShowZoomLabel(true);
       if (zoomLabelTimerRef.current) clearTimeout(zoomLabelTimerRef.current);
@@ -15550,16 +15576,21 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
 
   // Always start camera un-zoomed (1x wide angle) when opening camera or switching lenses
   useEffect(() => {
+    const hadZoom = cameraZoomRef.current !== 0;
     cameraZoomRef.current = 0;
-    setCameraZoom(0);
-    setShowZoomLabel(false);
+    if (hadZoom) {
+      setCameraZoom(0);
+    }
+    setShowZoomLabel((prev) => (prev ? false : prev));
     if (zoomLabelTimerRef.current) {
       clearTimeout(zoomLabelTimerRef.current);
       zoomLabelTimerRef.current = null;
     }
-    try {
-      (cameraRef.current as any)?.setZoom?.(0);
-    } catch {}
+    if (hadZoom || !showCamera) {
+      try {
+        (cameraRef.current as any)?.setZoom?.(0);
+      } catch {}
+    }
   }, [showCamera, facing]);
 
   // ── Android double-back-to-exit refs (Home screen only) ──────────────────
@@ -15612,11 +15643,11 @@ const recordButtonResponder = useRef(
       }
 
       if (didDragRef.current) {
-        const sensitivity = moveY < 0 ? 0.0048 : 0.0042;
-        const rawZoom = startZoom.current + moveY * sensitivity;
-        const zoom = Math.max(0, Math.min(1, rawZoom));
+        const minNorm = cameraMinZoomNormRef.current;
+        const rawZoom = startZoom.current + moveY * 0.0038;
+        const zoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
-          // Re-anchor when clamped at 0 or 1 so reversing direction responds immediately.
+          // Re-anchor when clamped at bounds so reversing direction responds immediately.
           startY.current = currentY;
           startZoom.current = zoom;
         }
@@ -17434,7 +17465,7 @@ useEffect(() => {
     }
   }, []);
 
-  const openCameraWithPermissions = useCallback(async () => {
+  const openCameraWithPermissions = useCallback(() => {
     if (adsConfig?.isUploadAllowed === false) {
       Alert.alert('Uploads unavailable', 'Video uploads are temporarily disabled.');
       return;
@@ -17449,44 +17480,68 @@ useEffect(() => {
       );
       return;
     }
+
+    // Fast path: when camera + mic permissions are already granted, open synchronously on tap with zero async delay
+    if (cameraHasPermission && micHasPermission) {
+      permissionFlowRunningRef.current = false;
+      if (useNativeAndroidFeedRef.current && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+        void ReelsNativeAd.setFeedVisible({
+          visible: false,
+          behindWebView: false,
+          activeTab: activeTabRef.current ? 'following' : 'foryou',
+        }).catch(() => {});
+      }
+      setShowCamera(true);
+      return;
+    }
+
     if (permissionFlowRunningRef.current) return;
     permissionFlowRunningRef.current = true;
 
-    try {
-      if (!cameraHasPermission) {
-        const cameraResult = await requestCameraPermission();
-        if (!cameraResult.granted) {
-          Alert.alert(
-            'Camera permission required',
-            'Camera permission allow karein, ya Gallery se video upload karein.',
-            [
-              { text: 'Gallery se upload', onPress: () => { pickVideoFromGalleryRef.current(); } },
-              { text: 'Cancel', style: 'cancel' },
-            ]
-          );
-          return;
+    void (async () => {
+      try {
+        if (!cameraHasPermission) {
+          const cameraResult = await requestCameraPermission();
+          if (!cameraResult.granted) {
+            Alert.alert(
+              'Camera permission required',
+              'Camera permission allow karein, ya Gallery se video upload karein.',
+              [
+                { text: 'Gallery se upload', onPress: () => { pickVideoFromGalleryRef.current(); } },
+                { text: 'Cancel', style: 'cancel' },
+              ]
+            );
+            return;
+          }
         }
-      }
 
-      if (!micHasPermission) {
-        const micResult = await requestMicPermission();
-        if (!micResult.granted) {
-          Alert.alert(
-            'Microphone permission required',
-            'Microphone permission allow karein, ya Gallery se video upload karein.',
-            [
-              { text: 'Gallery se upload', onPress: () => { pickVideoFromGalleryRef.current(); } },
-              { text: 'Cancel', style: 'cancel' },
-            ]
-          );
-          return;
+        if (!micHasPermission) {
+          const micResult = await requestMicPermission();
+          if (!micResult.granted) {
+            Alert.alert(
+              'Microphone permission required',
+              'Microphone permission allow karein, ya Gallery se video upload karein.',
+              [
+                { text: 'Gallery se upload', onPress: () => { pickVideoFromGalleryRef.current(); } },
+                { text: 'Cancel', style: 'cancel' },
+              ]
+            );
+            return;
+          }
         }
-      }
 
-      setShowCamera(true);
-    } finally {
-      permissionFlowRunningRef.current = false;
-    }
+        if (useNativeAndroidFeedRef.current && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+          void ReelsNativeAd.setFeedVisible({
+          visible: false,
+          behindWebView: false,
+          activeTab: activeTabRef.current ? 'following' : 'foryou',
+        }).catch(() => {});
+        }
+        setShowCamera(true);
+      } finally {
+        permissionFlowRunningRef.current = false;
+      }
+    })();
   }, [
     cameraHasPermission,
     micHasPermission,
@@ -28863,10 +28918,10 @@ useEffect(() => {
           cameraPinchMovedRef.current = true;
         }
         // Instagram-smooth logarithmic pinch with boundary re-anchoring.
+        const minNorm = cameraMinZoomNormRef.current;
         const ratio = Math.max(0.25, currentDist / Math.max(30, pinchInitialDistanceRef.current));
-        const logGain = ratio < 1 ? 0.92 : 0.84;
-        const rawZoom = pinchInitialZoomRef.current + Math.log(ratio) * logGain;
-        const newZoom = Math.max(0, Math.min(1, rawZoom));
+        const rawZoom = pinchInitialZoomRef.current + Math.log(ratio) * 0.78;
+        const newZoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== newZoom) {
           pinchInitialDistanceRef.current = currentDist;
           pinchInitialZoomRef.current = newZoom;
@@ -28953,10 +29008,10 @@ useEffect(() => {
           return;
         }
         // Instagram-smooth logarithmic pinch with boundary re-anchoring so zoom feels weighted and jitter-free.
+        const minNorm = cameraMinZoomNormRef.current;
         const ratio = Math.max(0.25, dist / Math.max(30, pinchStartDist));
-        const logGain = ratio < 1 ? 0.92 : 0.84;
-        const rawZoom = pinchStartZoom + Math.log(ratio) * logGain;
-        const nextZoom = Math.max(0, Math.min(1, rawZoom));
+        const rawZoom = pinchStartZoom + Math.log(ratio) * 0.78;
+        const nextZoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== nextZoom) {
           pinchStartDist = dist;
           pinchStartZoom = nextZoom;
@@ -28995,8 +29050,9 @@ useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || Math.abs(e.deltaY) > 0) {
         if (e.cancelable) e.preventDefault();
-        const step = e.ctrlKey ? -e.deltaY * 0.014 : -e.deltaY * 0.0035;
-        const nextZoom = Math.max(0, Math.min(1, cameraZoomRef.current + step));
+        const step = e.ctrlKey ? -e.deltaY * 0.012 : -e.deltaY * 0.003;
+        const minNorm = cameraMinZoomNormRef.current;
+        const nextZoom = Math.max(minNorm, Math.min(1, cameraZoomRef.current + step));
         applyLiveCameraZoom(nextZoom);
       }
     };
@@ -33814,6 +33870,7 @@ useEffect(() => {
                 torch={flash}
                 flash={flash}
                 zoom={cameraZoom}
+                onZoomCapabilities={handleCameraZoomCapabilities}
                 filterCss={combinedCamFilterCss}
                 tintColor={liveCamFilter.tintColor}
                 isMirrored={selectedFilter === 'Mirror'}
@@ -34081,8 +34138,15 @@ useEffect(() => {
   </View>
 )}
 
-{/* Zoom Level Indicator (visible during pinch/drag and whenever zoomed > 1x) */}
-{(showZoomLabel || cameraZoom > 0.02) && (
+{/* Zoom Level Indicator (visible during pinch/drag and whenever zoomed away from 1x) */}
+{(showZoomLabel || Math.abs(cameraZoom) > 0.02) && (() => {
+  const zr = cameraZoomRangeRef.current;
+  const displayZoom =
+    cameraZoom < 0 && zr.minNorm < 0
+      ? zr.baseDisplayZoom * Math.pow(zr.minDisplayZoom / Math.max(0.1, zr.baseDisplayZoom), Math.min(1, -cameraZoom / Math.abs(zr.minNorm)))
+      : zr.baseDisplayZoom * Math.pow(zr.maxDisplayZoom / Math.max(0.1, zr.baseDisplayZoom), Math.max(0, cameraZoom));
+  const roundedZoom = Math.abs(displayZoom - Math.round(displayZoom)) < 0.06 ? `${Math.round(displayZoom)}x` : `${displayZoom.toFixed(1)}x`;
+  return (
   <TouchableOpacity
     activeOpacity={0.8}
     onPress={() => {
@@ -34109,10 +34173,11 @@ useEffect(() => {
         letterSpacing: 0.5,
       }}
     >
-      {`${(1 + cameraZoom * 9).toFixed(cameraZoom > 0.01 && cameraZoom < 0.99 ? 1 : 0)}x`}
+      {roundedZoom}
     </Text>
   </TouchableOpacity>
-)}
+  );
+})()}
 
 <View style={[styles.cameraBottomSection, { left: camFrameLeft, width: camFrameW, bottom: camBottomTrayActualH + 14 }]}>
 
@@ -34275,9 +34340,9 @@ useEffect(() => {
         return;
       }
       if (didDragRef.current) {
-        const sensitivity = moveY < 0 ? 0.0048 : 0.0042;
-        const rawZoom = startZoom.current + moveY * sensitivity;
-        const zoom = Math.max(0, Math.min(1, rawZoom));
+        const minNorm = cameraMinZoomNormRef.current;
+        const rawZoom = startZoom.current + moveY * 0.0038;
+        const zoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
           // Re-anchor at bounds so sliding down to zoom out responds immediately.
           startY.current = currentY;
@@ -50666,7 +50731,13 @@ const styles = StyleSheet.create({
     borderColor: '#FE2C55'
   },
   
-  cameraContainer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#000", zIndex: 9999 },
+  cameraContainer: {
+    ...(Platform.OS === 'web'
+      ? ({ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: '100vw', height: '100%', overflow: 'hidden' } as any)
+      : { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }),
+    backgroundColor: '#000',
+    zIndex: 9999,
+  },
   cameraTopBar: { position: "absolute", top: 52, left: 0, right: 0, flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, zIndex: 100 },
   addSoundBtn: { backgroundColor: "#171717", borderWidth: 1, borderColor: "#242424", paddingHorizontal: 18, paddingVertical: 9, borderRadius: 16, flexDirection: "row", alignItems: "center" },
   addSoundText: { color: "#fff", marginLeft: 8, fontWeight: "600", fontSize: 14 },

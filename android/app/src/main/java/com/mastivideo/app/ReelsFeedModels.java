@@ -3,8 +3,10 @@ package com.mastivideo.app;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Shader;
 import android.text.TextUtils;
 import android.view.View;
 import org.json.JSONArray;
@@ -340,8 +342,16 @@ public final class ReelsFeedModels {
         public static final int TYPE_PAUSE = 5;
         public static final int TYPE_MUSIC = 6;
 
+        private static final int[][] HEART_GRADIENT_PALETTES = new int[][]{
+            new int[]{ Color.parseColor("#FF4AB8"), Color.parseColor("#FF1A7A"), Color.parseColor("#F50068") },
+            new int[]{ Color.parseColor("#FFC400"), Color.parseColor("#FF7A00"), Color.parseColor("#FF3D00") },
+            new int[]{ Color.parseColor("#FF5E62"), Color.parseColor("#FF2E63"), Color.parseColor("#E11D48") },
+            new int[]{ Color.parseColor("#C84BFF"), Color.parseColor("#FF2EA6"), Color.parseColor("#FF1744") },
+        };
+
         private final int type;
         private boolean active;
+        private int heartPaletteIndex = -1;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
 
@@ -355,6 +365,13 @@ public final class ReelsFeedModels {
         public void setActive(boolean active) {
             if (this.active != active) {
                 this.active = active;
+                invalidate();
+            }
+        }
+
+        public void setHeartPaletteIndex(int index) {
+            if (this.heartPaletteIndex != index) {
+                this.heartPaletteIndex = index;
                 invalidate();
             }
         }
@@ -394,7 +411,18 @@ public final class ReelsFeedModels {
 
                 if (active) {
                     paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(Color.parseColor("#FE2C55"));
+                    if (heartPaletteIndex >= 0) {
+                        int[] colors = HEART_GRADIENT_PALETTES[heartPaletteIndex % HEART_GRADIENT_PALETTES.length];
+                        paint.setShadowLayer(12f, 0f, 6f, Color.argb(115, Color.red(colors[1]), Color.green(colors[1]), Color.blue(colors[1])));
+                        paint.setShader(new LinearGradient(
+                            w * 0.25f, h * 0.08f, w * 0.75f, h * 0.95f,
+                            colors,
+                            new float[]{ 0f, 0.52f, 1f },
+                            Shader.TileMode.CLAMP
+                        ));
+                    } else {
+                        paint.setColor(Color.parseColor("#FF3040"));
+                    }
                     canvas.drawPath(path, paint);
                 } else {
                     paint.setStyle(Paint.Style.STROKE);

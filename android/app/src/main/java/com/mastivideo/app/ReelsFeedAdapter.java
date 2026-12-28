@@ -496,6 +496,7 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
         final OfflineSpinnerSkeletonView spinnerView;
         final FrameLayout pauseOverlay;
         final ReelsFeedModels.SocialIconView bigHeartView;
+        int bigHeartTapCounter = 0;
         final OfflineSpinnerSkeletonView errorCard;
         final View progressTrackFill;
 
@@ -739,7 +740,8 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
 
                 @Override
                 public boolean onDoubleTap(MotionEvent e) {
-                    animateBigHeart();
+                    animateBigHeart(e.getX(), e.getY());
+                    popRailIcon(likeIcon, true);
                     if (boundItem != null) {
                         callbacks.onOrganicAction(boundItem, "like_only");
                     }
@@ -775,7 +777,10 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
             likeIcon = new ReelsFeedModels.SocialIconView(context, ReelsFeedModels.SocialIconView.TYPE_HEART, false);
             likeCountText = makeRailCount(context);
             rightRail.addView(wrapRailItem(context, likeIcon, 33, likeCountText, 15, () -> {
-                if (boundItem != null) callbacks.onOrganicAction(boundItem, "like");
+                if (boundItem != null) {
+                    popRailIcon(likeIcon, !boundItem.liked);
+                    callbacks.onOrganicAction(boundItem, "like");
+                }
             }));
 
             ReelsFeedModels.SocialIconView commentIcon = new ReelsFeedModels.SocialIconView(
@@ -789,7 +794,10 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
             saveIcon = new ReelsFeedModels.SocialIconView(context, ReelsFeedModels.SocialIconView.TYPE_BOOKMARK, false);
             saveCountText = makeRailCount(context);
             rightRail.addView(wrapRailItem(context, saveIcon, 31, saveCountText, 15, () -> {
-                if (boundItem != null) callbacks.onOrganicAction(boundItem, "save");
+                if (boundItem != null) {
+                    popRailIcon(saveIcon, !boundItem.saved);
+                    callbacks.onOrganicAction(boundItem, "save");
+                }
             }));
 
             ReelsFeedModels.SocialIconView shareIcon = new ReelsFeedModels.SocialIconView(
@@ -1428,29 +1436,93 @@ public final class ReelsFeedAdapter extends RecyclerView.Adapter<RecyclerView.Vi
             }
         }
 
-        private void animateBigHeart() {
-            bigHeartView.clearAnimation();
-            bigHeartView.setVisibility(View.VISIBLE);
-            AnimationSet set = new AnimationSet(true);
-            ScaleAnimation scale = new ScaleAnimation(
-                0.35f, 1.15f, 0.35f, 1.15f,
-                Animation.RELATIVE_TO_SELF, 0.5f,
-                Animation.RELATIVE_TO_SELF, 0.5f
+        private void popRailIcon(final View iconView, final boolean activating) {
+            if (iconView == null) return;
+            iconView.animate().cancel();
+            float startScale = activating ? 0.72f : 0.84f;
+            float peakScale = activating ? 1.32f : 1.12f;
+            iconView.setScaleX(startScale);
+            iconView.setScaleY(startScale);
+            iconView.animate()
+                .scaleX(peakScale)
+                .scaleY(peakScale)
+                .setDuration(activating ? 110L : 90L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(() -> iconView.animate()
+                    .scaleX(activating ? 0.94f : 1f)
+                    .scaleY(activating ? 0.94f : 1f)
+                    .setDuration(activating ? 75L : 80L)
+                    .withEndAction(() -> {
+                        if (activating) {
+                            iconView.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(60L)
+                                .start();
+                        }
+                    })
+                    .start())
+                .start();
+        }
+
+        private void animateBigHeart(float tapX, float tapY) {
+            final int tapIndex = bigHeartTapCounter++;
+            final int paletteIndex = tapIndex % 4;
+            final float tiltDir = (tapIndex % 2 == 0) ? -1f : 1f;
+            final FrameLayout root = (FrameLayout) itemView;
+            final Context ctx = root.getContext();
+            final int heartSize = dp(ctx, 118);
+
+            // Spawn a fresh overlapping gradient heart so rapid double-taps show pink then orange just like Instagram Reels
+            final ReelsFeedModels.SocialIconView heart = new ReelsFeedModels.SocialIconView(
+                ctx, ReelsFeedModels.SocialIconView.TYPE_HEART, true
             );
-            scale.setDuration(260);
-            AlphaAnimation fadeOut = new AlphaAnimation(1f, 0f);
-            fadeOut.setStartOffset(380);
-            fadeOut.setDuration(220);
-            set.addAnimation(scale);
-            set.addAnimation(fadeOut);
-            set.setAnimationListener(new Animation.AnimationListener() {
-                @Override public void onAnimationStart(Animation animation) {}
-                @Override public void onAnimationRepeat(Animation animation) {}
-                @Override public void onAnimationEnd(Animation animation) {
-                    bigHeartView.setVisibility(View.GONE);
-                }
-            });
-            bigHeartView.startAnimation(set);
+            heart.setHeartPaletteIndex(paletteIndex);
+            FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(heartSize, heartSize);
+            int rootW = root.getWidth();
+            int rootH = root.getHeight();
+            if (rootW > heartSize && rootH > heartSize && tapX > 0f && tapY > 0f) {
+                int left = Math.round(Math.max(dp(ctx, 20), Math.min(rootW - heartSize - dp(ctx, 20), tapX - heartSize / 2f)));
+                int top = Math.round(Math.max(dp(ctx, 64), Math.min(rootH - heartSize - dp(ctx, 96), tapY - heartSize / 2f)));
+                hLp.gravity = Gravity.TOP | Gravity.START;
+                hLp.leftMargin = left;
+                hLp.topMargin = top;
+            } else {
+                hLp.gravity = Gravity.CENTER;
+            }
+            heart.setScaleX(0.32f);
+            heart.setScaleY(0.32f);
+            heart.setAlpha(0f);
+            heart.setRotation(tiltDir * 14f);
+            heart.setTranslationY(dp(ctx, 10));
+            heart.setElevation(dp(ctx, 18));
+            root.addView(heart, hLp);
+
+            heart.animate()
+                .scaleX(1.22f)
+                .scaleY(1.22f)
+                .alpha(1f)
+                .rotation(tiltDir * -4f)
+                .translationY(0f)
+                .setDuration(155L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(() -> heart.animate()
+                    .scaleX(0.98f)
+                    .scaleY(0.98f)
+                    .rotation(0f)
+                    .setDuration(90L)
+                    .withEndAction(() -> heart.animate()
+                        .scaleX(0.86f)
+                        .scaleY(0.86f)
+                        .translationY(-dp(ctx, 28))
+                        .alpha(0f)
+                        .setStartDelay(120L)
+                        .setDuration(190L)
+                        .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                        .withEndAction(() -> root.removeView(heart))
+                        .start())
+                    .start())
+                .start();
         }
     }
 

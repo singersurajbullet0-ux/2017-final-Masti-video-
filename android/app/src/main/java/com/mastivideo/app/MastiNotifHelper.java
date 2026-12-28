@@ -379,11 +379,15 @@ public final class MastiNotifHelper {
             String effectiveUid = normalizeUid(accountUid);
             if (effectiveUid.isEmpty()) effectiveUid = prefs(ctx).getString(KEY_ACTIVE_UID, "");
             String cleanSeenKey = seenKey != null ? seenKey.trim() : "";
+            NotificationManager nmCheck = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nmCheck == null) return;
             if (!cleanSeenKey.isEmpty() && !effectiveUid.isEmpty()) {
-                if (isSeen(ctx, effectiveUid, cleanSeenKey)) {
-                    return;
+                synchronized (LOCK) {
+                    if (isSeen(ctx, effectiveUid, cleanSeenKey)) {
+                        return;
+                    }
+                    markSeen(ctx, effectiveUid, cleanSeenKey);
                 }
-                markSeen(ctx, effectiveUid, cleanSeenKey);
             }
 
             String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Masti Video";

@@ -13,8 +13,40 @@ interface InstagramLikeHeartProps {
   burstEnabled?: boolean;
 }
 
-export const InstagramBigHeartIcon: React.FC<{ size?: number }> = ({ size = 120 }) => {
+export const HEART_GRADIENT_PALETTES = [
+  {
+    id: 'pinkMagenta',
+    stops: ['#FF4AB8', '#FF1A7A', '#F50068'] as const,
+    shadow: 'rgba(255, 26, 122, 0.42)',
+    shadowColor: '#FF1A7A',
+  },
+  {
+    id: 'orangeGold',
+    stops: ['#FFC400', '#FF7A00', '#FF3D00'] as const,
+    shadow: 'rgba(255, 122, 0, 0.42)',
+    shadowColor: '#FF7A00',
+  },
+  {
+    id: 'coralRed',
+    stops: ['#FF5E62', '#FF2E63', '#E11D48'] as const,
+    shadow: 'rgba(255, 46, 99, 0.42)',
+    shadowColor: '#FF2E63',
+  },
+  {
+    id: 'purplePink',
+    stops: ['#C84BFF', '#FF2EA6', '#FF1744'] as const,
+    shadow: 'rgba(200, 75, 255, 0.40)',
+    shadowColor: '#FF2EA6',
+  },
+] as const;
+
+export const InstagramBigHeartIcon: React.FC<{ size?: number; variant?: number }> = ({
+  size = 120,
+  variant = 0,
+}) => {
   const isLowEnd = getDevicePerfProfile().isLowEnd;
+  const palette = HEART_GRADIENT_PALETTES[Math.abs(variant) % HEART_GRADIENT_PALETTES.length];
+  const gradId = `instaDoubleTapHeartGrad_${palette.id}`;
   return (
     <View
       pointerEvents="none"
@@ -26,26 +58,26 @@ export const InstagramBigHeartIcon: React.FC<{ size?: number }> = ({ size = 120 
         ...(Platform.OS === 'web'
           ? (isLowEnd
               ? {}
-              : ({ filter: 'drop-shadow(0px 6px 18px rgba(255, 58, 92, 0.36))' } as any))
+              : ({ filter: `drop-shadow(0px 8px 20px ${palette.shadow})` } as any))
           : {
-              shadowColor: '#FF3A5C',
-              shadowOffset: { width: 0, height: 6 },
-              shadowOpacity: 0.36,
-              shadowRadius: 16,
+              shadowColor: palette.shadowColor,
+              shadowOffset: { width: 0, height: 8 },
+              shadowOpacity: 0.42,
+              shadowRadius: 18,
             }),
       }}
     >
       <Svg width={size} height={size} viewBox="0 0 24 24">
         <Defs>
-          <SvgLinearGradient id="instaDoubleTapHeartGrad" x1="0.35" y1="0.05" x2="0.65" y2="0.98">
-            <SvgStop offset="0" stopColor="#FF9E0B" stopOpacity="1" />
-            <SvgStop offset="0.48" stopColor="#FF4258" stopOpacity="1" />
-            <SvgStop offset="1" stopColor="#FF1C6B" stopOpacity="1" />
+          <SvgLinearGradient id={gradId} x1="0.25" y1="0.05" x2="0.75" y2="0.98">
+            <SvgStop offset="0" stopColor={palette.stops[0]} stopOpacity="1" />
+            <SvgStop offset="0.52" stopColor={palette.stops[1]} stopOpacity="1" />
+            <SvgStop offset="1" stopColor={palette.stops[2]} stopOpacity="1" />
           </SvgLinearGradient>
         </Defs>
         <SvgPath
           d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.92 0 3.74.99 4.5 2.45C12.76 3.99 14.58 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-          fill="url(#instaDoubleTapHeartGrad)"
+          fill={`url(#${gradId})`}
         />
       </Svg>
     </View>

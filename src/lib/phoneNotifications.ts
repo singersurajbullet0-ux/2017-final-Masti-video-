@@ -229,22 +229,31 @@ export const showPhoneNotification = async (opts: ShowPhoneNotificationOptions):
 
   const accountUid = normalizeNotifUid(opts.accountUid);
   const seenKey = String(opts.seenKey || '').trim();
-  if (accountUid && seenKey) {
-    if (isPhoneNotifSeen(accountUid, seenKey)) {
-      return false;
-    }
-    markPhoneNotifSeen(accountUid, seenKey);
+  if (accountUid && seenKey && isPhoneNotifSeen(accountUid, seenKey)) {
+    return false;
   }
 
   // 1. Native Android APK (Instagram-style NotificationCompat with circular avatar / rounded reel thumb)
+  // IMPORTANT: Do NOT call bridge.markNotifSeen() BEFORE bridge.showNotificationWithKey(),
+  // otherwise MastiNotifHelper.showNotificationSync() sees the key as already seen and drops it!
   const bridge = getAndroidBridge();
   if (bridge && typeof bridge.showNotificationWithKey === 'function') {
     try {
+      if (accountUid && seenKey) {
+        const localKeys = new Set<string>(readLocalSeenKeys(accountUid));
+        if (!localKeys.has(seenKey)) {
+          localKeys.add(seenKey);
+          writeLocalSeenKeys(accountUid, localKeys);
+        }
+      }
       bridge.showNotificationWithKey(title, body, imageUrl, tag, opts.kind, payloadJson, accountUid, seenKey);
       return true;
     } catch {
       // Fall through to legacy bridge or browser Notification API
     }
+  }
+  if (accountUid && seenKey) {
+    markPhoneNotifSeen(accountUid, seenKey);
   }
   if (bridge && typeof bridge.showNotification === 'function') {
     try {

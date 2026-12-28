@@ -234,11 +234,11 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
       fadeOutTimer = setTimeout(() => {
         Animated.timing(opacityAnim, {
           toValue: 0,
-          duration: 220,
+          duration: 240,
           easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }).start();
-      }, 1450);
+      }, 2250);
     } else {
       opacityAnim.setValue(0);
       scaleAnim.setValue(0.94);
@@ -259,11 +259,11 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
       fadeOutTimer = setTimeout(() => {
         Animated.timing(opacityAnim, {
           toValue: 0,
-          duration: 200,
+          duration: 220,
           easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }).start();
-      }, 1120);
+      }, 1400);
     }
     return () => {
       if (fadeOutTimer) clearTimeout(fadeOutTimer);
@@ -300,7 +300,9 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
           <Text style={saveToastStyles.savedText} numberOfLines={1}>
             Saved to All Posts
           </Text>
-          <Ionicons name="bookmark" size={16} color="#FFFFFF" />
+          <Text style={saveToastStyles.createCollectionText} numberOfLines={1}>
+            Create Collection
+          </Text>
         </View>
       </Animated.View>
     );
@@ -368,6 +370,12 @@ const saveToastStyles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '600',
+  },
+  createCollectionText: {
+    color: '#708DFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+    marginLeft: 10,
   },
   removedWrap: {
     position: 'absolute',

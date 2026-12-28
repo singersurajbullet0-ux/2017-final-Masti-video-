@@ -121,6 +121,7 @@ export interface ReelsNativeAdPluginInterface {
     visible: boolean;
     mode?: 'saved' | 'removed';
     bottomInsetDp?: number;
+    thumbUrl?: string;
   }): Promise<void>;
   setTopToast(options: {
     visible: boolean;

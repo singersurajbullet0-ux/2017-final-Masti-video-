@@ -13487,7 +13487,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
         setSaveFeedbackToast(null);
       }
       saveFeedbackTimerRef.current = null;
-    }, mode === 'saved' ? 1700 : 1350);
+    }, mode === 'saved' ? 2550 : 1650);
   }, []);
   const bigHeartScale = useRef(new Animated.Value(0)).current;
   const bigHeartOpacity = useRef(new Animated.Value(0)).current;
@@ -13495,6 +13495,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
   const bigHeartTranslateY = useRef(new Animated.Value(0)).current;
   const bigHeartAnimationIdRef = useRef(0);
   const [showBigHeart, setShowBigHeart] = useState(false);
+  const [bigHeartVariant, setBigHeartVariant] = useState(0);
   const lastTapRef = useRef(0);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isManuallyPaused, setIsManuallyPaused] = useState(false);
@@ -28110,6 +28111,7 @@ useEffect(() => {
   const triggerBigHeart = () => {
     const animationId = ++bigHeartAnimationIdRef.current;
     const tiltDirection = animationId % 2 === 0 ? 1 : -1;
+    setBigHeartVariant((animationId - 1) % 4);
     setShowBigHeart(true);
     bigHeartScale.stopAnimation();
     bigHeartOpacity.stopAnimation();
@@ -28117,8 +28119,8 @@ useEffect(() => {
     bigHeartTranslateY.stopAnimation();
     bigHeartScale.setValue(0.32);
     bigHeartOpacity.setValue(0);
-    bigHeartRotate.setValue(tiltDirection * -10);
-    bigHeartTranslateY.setValue(6);
+    bigHeartRotate.setValue(tiltDirection * -14);
+    bigHeartTranslateY.setValue(10);
     Animated.sequence([
       Animated.parallel([
         Animated.timing(bigHeartScale, {
@@ -40055,7 +40057,7 @@ setShowCamera(true);
               },
             ]}
           >
-            <InstagramBigHeartIcon size={120} />
+            <InstagramBigHeartIcon size={124} variant={bigHeartVariant} />
           </Animated.View>
         )}
         {showAsSponsoredLinkAd && (
@@ -41142,6 +41144,7 @@ setShowCamera(true);
       visible: true,
       mode: saveFeedbackToast.mode,
       bottomInsetDp: 98 + Math.max(0, Math.round(insets.bottom)),
+      thumbUrl: saveFeedbackToast.thumbUrl || '',
     }).catch(() => {});
   }, [isNativeFeedVisibleNow, saveFeedbackToast, insets.bottom]);
 

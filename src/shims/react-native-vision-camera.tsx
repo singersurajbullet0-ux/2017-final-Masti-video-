@@ -88,13 +88,13 @@ const CameraBase = forwardRef<any, any>(
       if (hwZoomInFlightRef.current) return;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const deltaFromSent = Math.abs(clamped - lastSentHwNormZoomRef.current);
-      if (deltaFromSent < 0.001) return;
+      if (deltaFromSent < 0.002) return;
       const isBoundary = clamped === 0 || clamped === 1;
-      if (!isBoundary && deltaFromSent < 0.004) return;
-      if (now - lastHwZoomApplyAtRef.current < 16 && !isBoundary) return;
+      if (!isBoundary && deltaFromSent < 0.008) return;
+      if (now - lastHwZoomApplyAtRef.current < 34 && !isBoundary) return;
 
       const maxRange = Math.min(caps.max, caps.baseMin + 7);
-      const curved = Math.pow(clamped, 1.32);
+      const curved = Math.pow(clamped, 1.15);
       const hwZoom = Math.max(
         caps.min,
         Math.min(caps.max, caps.baseMin + curved * (maxRange - caps.baseMin)),
@@ -117,37 +117,34 @@ const CameraBase = forwardRef<any, any>(
           const needsFinalBoundaryFlush =
             (target === 0 && lastSentHwNormZoomRef.current !== 0) ||
             (target === 1 && lastSentHwNormZoomRef.current !== 1);
-          if (needsFinalBoundaryFlush || Math.abs(target - lastSentHwNormZoomRef.current) > 0.004) {
+          if (needsFinalBoundaryFlush || Math.abs(target - lastSentHwNormZoomRef.current) > 0.008) {
             flushHardwareZoom(target);
           }
         });
     };
 
     const scheduleZoomAnimation = () => {
-      if (hwZoomSupportedRef.current) {
-        flushHardwareZoom(targetZoomRef.current);
-      }
       if (zoomRafIdRef.current !== null) return;
       const step = () => {
         zoomRafIdRef.current = null;
         const target = targetZoomRef.current;
         const current = renderedZoomRef.current;
         const diff = target - current;
-        const factor = diff < 0 ? 0.72 : 0.62;
-        const next = Math.abs(diff) < 0.004 ? target : current + diff * factor;
+        const next = Math.abs(diff) < 0.0025 ? target : current + diff * 0.34;
         renderedZoomRef.current = next;
 
-        if (videoRef.current) {
+        if (hwZoomSupportedRef.current) {
+          flushHardwareZoom(next);
+        } else if (videoRef.current) {
           videoRef.current.style.transform = buildVideoTransform(next);
         }
-        if (hwZoomSupportedRef.current) {
-          flushHardwareZoom(target);
-        }
 
-        if (Math.abs(target - next) > 0.003) {
+        if (Math.abs(target - next) > 0.0025) {
           if (typeof requestAnimationFrame === 'function') {
             zoomRafIdRef.current = requestAnimationFrame(step);
           }
+        } else if (hwZoomSupportedRef.current) {
+          flushHardwareZoom(target);
         }
       };
       if (typeof requestAnimationFrame === 'function') {
@@ -161,7 +158,7 @@ const CameraBase = forwardRef<any, any>(
       }
     };
 
-    const captureFreezeFrame = () => {
+    const captureFreezeFrame = (sharp = false) => {
       const el = videoRef.current;
       const canvas = freezeCanvasRef.current;
       if (!el || !canvas || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
@@ -192,6 +189,8 @@ const CameraBase = forwardRef<any, any>(
         ctx.drawImage(el, dx, dy, drawW, drawH);
         ctx.restore();
         hasFrozenFrameRef.current = true;
+        canvas.style.filter = sharp ? 'none' : 'blur(12px) brightness(0.85)';
+        canvas.style.transform = sharp ? 'none' : 'scale(1.06)';
         canvas.style.opacity = '1';
       } catch {}
     };
@@ -475,13 +474,16 @@ const CameraBase = forwardRef<any, any>(
                 try {
                   const vw = vid.videoWidth;
                   const vh = vid.videoHeight;
-                  const scale = Math.max(targetW / vw, targetH / vh);
+                  const cssZoomFactor = hwZoomSupportedRef.current
+                    ? 1
+                    : (1 + Math.max(0, Math.min(1, renderedZoomRef.current)) * 1.8);
+                  const zoomMul = cssZoomFactor * (isZoomEffectRef.current ? 1.16 : 1);
+                  const scale = Math.max(targetW / vw, targetH / vh) * zoomMul;
                   const drawW = vw * scale;
                   const drawH = vh * scale;
                   const dx = (targetW - drawW) / 2;
                   const dy = (targetH - drawH) / 2;
                   ctx.save();
-                  ctx.clearRect(0, 0, targetW, targetH);
                   const mirrored = (facingRef.current === 'user') !== isMirroredRef.current;
                   if (mirrored) {
                     ctx.translate(targetW, 0);
@@ -492,10 +494,14 @@ const CameraBase = forwardRef<any, any>(
                 } catch {}
               };
 
-              // Paint frame 0 immediately so clip never starts black
+              // Paint frame 0 immediately so clip never starts black, then pump at ~30fps to keep UI silky smooth
               drawPortraitFrame();
-              const pump = () => {
-                drawPortraitFrame();
+              let lastDrawTs = 0;
+              const pump = (ts: number) => {
+                if (ts - lastDrawTs >= 30) {
+                  lastDrawTs = ts;
+                  drawPortraitFrame();
+                }
                 recordCanvasRafRef.current = requestAnimationFrame(pump);
               };
               if (typeof requestAnimationFrame === 'function') {
@@ -655,7 +661,8 @@ const CameraBase = forwardRef<any, any>(
         }
         try {
           if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-            // Capture the last visible live frame before stream tears down so review screen never flashes black
+            // Capture and hold the sharp last visible live frame so stopping recording never flashes black
+            captureFreezeFrame(true);
             if (!lastRecordedPosterRef.current) {
               lastRecordedPosterRef.current = captureFastPosterDataUrl();
             }
@@ -719,8 +726,8 @@ const CameraBase = forwardRef<any, any>(
       if (!isActive) {
         clearTorchRetryTimer();
         desiredTorchRef.current = false;
-        hideFreezeFrame();
         if (streamRef.current) {
+          captureFreezeFrame(true);
           applyTorchToStream(streamRef.current, false);
           stopStream(streamRef.current);
           streamRef.current = null;

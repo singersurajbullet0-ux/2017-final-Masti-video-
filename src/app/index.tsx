@@ -2237,13 +2237,16 @@ const shouldPlaySeparateSongAudio = (item: any) => {
   return true;
 };
 
-const ProfileVideoThumbnail = React.memo(({ item, coverPosition = 0, preferAutoPreload = false }: { item: any; coverPosition?: number; preferAutoPreload?: boolean }) => {
+const ProfileVideoThumbnail = React.memo(({ item, coverPosition = 0, preferAutoPreload = false, preferredQuality = 'auto' }: { item: any; coverPosition?: number; preferAutoPreload?: boolean; preferredQuality?: any }) => {
   const fallbackVideoUrl =
-    item?.qualityUrls?.['1080p'] ||
-    item?.qualityUrls?.['720p'] ||
+    getMastiBashQualityStreamUrl(item, preferredQuality) ||
+    item?.hlsMasterUrl ||
     item?.url ||
     item?.videoUrl ||
-    getMastiBashQualityStreamUrl(item, '720p') ||
+    item?.qualityUrls?.['360p'] ||
+    item?.qualityUrls?.['480p'] ||
+    item?.qualityUrls?.['720p'] ||
+    item?.qualityUrls?.['1080p'] ||
     '';
   const cleanVideoNorm = String(fallbackVideoUrl || '').trim().split(/[?#]/)[0].toLowerCase();
   const thumbnailUri =
@@ -2318,6 +2321,7 @@ const ProfileVideoThumbnail = React.memo(({ item, coverPosition = 0, preferAutoP
       ) : fallbackVideoUrl ? (
         <Video
           ref={videoRef}
+          videoId={item?.id}
           source={getVideoPlaybackSource(fallbackVideoUrl, item?.id, isOfflineThumb) || undefined}
           preload={preferAutoPreload ? 'auto' : 'metadata'}
           style={{ width: '100%', height: '100%', backgroundColor: '#171A1F' }}
@@ -3071,7 +3075,7 @@ const SearchSkeletonView = ({
   );
 };
 
-const SearchVideoThumbnail = ({ item }: { item: any }) => {
+const SearchVideoThumbnail = ({ item, preferredQuality = 'auto' }: { item: any; preferredQuality?: any }) => {
   const candidates = [
     item?.thumbnail,
     item?.thumbnailUrl,
@@ -3113,8 +3117,9 @@ const SearchVideoThumbnail = ({ item }: { item: any }) => {
   }
 
   const hdVideoUrl =
+    getMastiBashQualityStreamUrl(item, preferredQuality) ||
+    item?.hlsMasterUrl ||
     videoUrl ||
-    getMastiBashQualityStreamUrl(item, 'auto') ||
     '';
   const isOfflineThumb =
     typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -3123,6 +3128,7 @@ const SearchVideoThumbnail = ({ item }: { item: any }) => {
     return (
       <Video
         ref={videoRef}
+        videoId={item?.id}
         source={getVideoPlaybackSource(hdVideoUrl, item?.id, isOfflineThumb) || undefined}
         preload="metadata"
         style={{ width: '100%', height: '100%', backgroundColor: '#161618' }}
@@ -5060,6 +5066,98 @@ const RecordingTimerPill = ({
   );
 };
 
+const RecordProgressRing = React.memo(({
+  isRecording,
+  maxSeconds,
+}: {
+  isRecording: boolean;
+  maxSeconds: number;
+}) => {
+  const size = 90;
+  const strokeWidth = 4.5;
+  const r = (size - strokeWidth) / 2 - 1;
+  const circ = 2 * Math.PI * r;
+  const circleRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    if (!isRecording) {
+      if (circleRef.current?.setAttribute) {
+        circleRef.current.setAttribute('stroke-dashoffset', String(circ));
+      }
+      return;
+    }
+    const startTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const durationMs = Math.max(1000, (maxSeconds || 15) * 1000);
+    let rafId: number | null = null;
+    const tick = (nowTs: number) => {
+      const elapsed = Math.max(0, nowTs - startTs);
+      const frac = Math.min(1, elapsed / durationMs);
+      const offset = circ * (1 - frac);
+      if (circleRef.current?.setAttribute) {
+        circleRef.current.setAttribute('stroke-dashoffset', offset.toFixed(2));
+      }
+      if (frac < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    if (circleRef.current?.setAttribute) {
+      circleRef.current.setAttribute('stroke-dashoffset', String(circ));
+    }
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isRecording, maxSeconds, circ]);
+
+  if (!isRecording) return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 5,
+      }}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        style={{ transform: 'rotate(-90deg)', display: 'block', willChange: 'auto' }}
+      >
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="rgba(255,255,255,0.42)"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          ref={circleRef}
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="#FF2D55"
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={circ}
+        />
+      </svg>
+    </View>
+  );
+});
+
 export default function App() {
   const router = useRouter();
   const { height, width } = useWindowDimensions();
@@ -6000,6 +6098,8 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
   // profile instead of continuing through the global For You feed.
   const [profilePlaybackUserId, setProfilePlaybackUserId] = useState<string | null>(null);
   const [profilePlaybackVideoIds, setProfilePlaybackVideoIds] = useState<string[]>([]);
+  const [searchPlaybackReturn, setSearchPlaybackReturn] = useState(false);
+  const [searchPlaybackVideosMap, setSearchPlaybackVideosMap] = useState<Record<string, any>>({});
   const [pendingScrollVideoId, setPendingScrollVideoId] = useState(null); // ✅ id of just-uploaded video waiting to be scrolled into view
   const handledDeepLinkVideoIdRef = useRef<string | null>(null);
   const [likedVideos, setLikedVideos] = useState<Record<string, boolean>>({});
@@ -12862,6 +12962,8 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
   const speedRef = useRef('1x');
   speedRef.current = speed;
   const [isRecording, setIsRecording] = useState(false);
+  const [isStoppingRecording, setIsStoppingRecording] = useState(false);
+  const isStoppingRecordingRef = useRef(false);
 
 // keep a ref in sync with isRecording so the PanResponder always reads the latest value
 useEffect(() => {
@@ -15405,8 +15507,13 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
   const cameraTapStartRef = useRef<{ time: number; x: number; y: number } | null>(null);
 
   const applyLiveCameraZoom = useCallback((nextZoom: number, forceStateSync = false) => {
-    const clamped = Math.max(0, Math.min(1, Number(nextZoom) || 0));
-    const snapped = clamped < 0.018 ? 0 : clamped > 0.99 ? 1 : clamped;
+    const rawClamped = Math.max(0, Math.min(1, Number(nextZoom) || 0));
+    const prevZoom = cameraZoomRef.current;
+    // Gentle EMA low-pass smoothing removes finger jitter while staying super responsive
+    const smoothed = forceStateSync || rawClamped === 0 || rawClamped === 1
+      ? rawClamped
+      : prevZoom + (rawClamped - prevZoom) * 0.42;
+    const snapped = smoothed < 0.012 ? 0 : smoothed > 0.992 ? 1 : smoothed;
     cameraZoomRef.current = snapped;
 
     // Drive Camera zoom at 60fps without waiting on full HomeScreen React re-renders.
@@ -15417,7 +15524,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
     const now = Date.now();
     const isBoundary = snapped === 0 || snapped === 1;
 
-    if (forceStateSync || isBoundary || now - lastZoomStateSyncAtRef.current >= 95) {
+    if (forceStateSync || isBoundary || now - lastZoomStateSyncAtRef.current >= 110) {
       if (zoomStateSyncTimerRef.current) {
         clearTimeout(zoomStateSyncTimerRef.current);
         zoomStateSyncTimerRef.current = null;
@@ -15425,7 +15532,7 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
       lastZoomStateSyncAtRef.current = now;
       setCameraZoom(snapped);
     } else if (!zoomStateSyncTimerRef.current) {
-      const waitMs = Math.max(16, 95 - (now - lastZoomStateSyncAtRef.current));
+      const waitMs = Math.max(24, 110 - (now - lastZoomStateSyncAtRef.current));
       zoomStateSyncTimerRef.current = setTimeout(() => {
         zoomStateSyncTimerRef.current = null;
         lastZoomStateSyncAtRef.current = Date.now();
@@ -15433,11 +15540,11 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
       }, waitMs);
     }
 
-    if (forceStateSync || now - lastZoomLabelRefreshAtRef.current >= 140) {
+    if (forceStateSync || now - lastZoomLabelRefreshAtRef.current >= 160) {
       lastZoomLabelRefreshAtRef.current = now;
       setShowZoomLabel(true);
       if (zoomLabelTimerRef.current) clearTimeout(zoomLabelTimerRef.current);
-      zoomLabelTimerRef.current = setTimeout(() => setShowZoomLabel(false), 1400);
+      zoomLabelTimerRef.current = setTimeout(() => setShowZoomLabel(false), 1200);
     }
   }, []);
 
@@ -15477,6 +15584,7 @@ const recordButtonResponder = useRef(
       startedCountdownThisPressRef.current = false;
       startedRecordingThisTouchRef.current = false;
 
+      if (isStoppingRecordingRef.current) return;
       if (!isRecordingRef.current) {
         if (timerCountdownRef.current > 0) {
           startedCountdownThisPressRef.current = true;
@@ -15504,7 +15612,7 @@ const recordButtonResponder = useRef(
       }
 
       if (didDragRef.current) {
-        const sensitivity = moveY < 0 ? 0.0095 : 0.0078;
+        const sensitivity = moveY < 0 ? 0.0048 : 0.0042;
         const rawZoom = startZoom.current + moveY * sensitivity;
         const zoom = Math.max(0, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
@@ -15578,11 +15686,21 @@ const forYouBaseVideos = useMemo(() => {
       return true;
     });
   }
-  const videosById = new Map(videos.map(video => [video.id, video]));
+  const videosById = new Map<string, any>();
+  Object.values(searchPlaybackVideosMap).forEach((video: any) => {
+    if (video && video.id !== undefined) {
+      videosById.set(String(video.id), video);
+    }
+  });
+  videos.forEach((video: any) => {
+    if (video && video.id !== undefined) {
+      videosById.set(String(video.id), video);
+    }
+  });
   return profilePlaybackVideoIds
-    .map(videoId => videosById.get(videoId))
+    .map((videoId) => videosById.get(String(videoId)))
     .filter(Boolean);
-}, [followingUserAliases, followingUsers, profilePlaybackUserId, profilePlaybackVideoIds, videos, userId]);
+}, [followingUserAliases, followingUsers, profilePlaybackUserId, profilePlaybackVideoIds, searchPlaybackVideosMap, videos, userId]);
 
 const followingBaseVideos = useMemo(() => {
   const safeFollowing = Array.isArray(followingUsers) ? followingUsers : [];
@@ -15918,6 +16036,8 @@ useEffect(() => {
   changeTab(false, false);
   setProfilePlaybackUserId(null);
   setProfilePlaybackVideoIds([]);
+  setSearchPlaybackReturn(false);
+  setSearchPlaybackVideosMap({});
   setPendingScrollVideoId(deepLinkVideoId);
 
   if (!videos.some(video => String(video.id) === deepLinkVideoId)) {
@@ -16850,6 +16970,8 @@ useEffect(() => {
     setActiveTab(false);
     setProfilePlaybackUserId(null);
     setProfilePlaybackVideoIds([]);
+    setSearchPlaybackReturn(false);
+    setSearchPlaybackVideosMap({});
     setPendingScrollVideoId(String(targetId));
     if (!videos.some((v: any) => String(v.id) === String(targetId))) {
       void refetchBackendVideos();
@@ -23024,6 +23146,8 @@ useEffect(() => {
     setSelectedUser(null);
     setProfilePlaybackUserId(null);
     setProfilePlaybackVideoIds([]);
+    setSearchPlaybackReturn(false);
+    setSearchPlaybackVideosMap({});
     setShareOpenedFromProfile(false);
     setIsManuallyPaused(false);
     isManuallyPausedRef.current = false;
@@ -23085,6 +23209,8 @@ useEffect(() => {
     setSelectedUser(null);
     setProfilePlaybackUserId(null);
     setProfilePlaybackVideoIds([]);
+    setSearchPlaybackReturn(false);
+    setSearchPlaybackVideosMap({});
     setShareOpenedFromProfile(false);
     setIsManuallyPaused(false);
     isManuallyPausedRef.current = false;
@@ -23362,6 +23488,15 @@ useEffect(() => {
 
       // ── 9. Profile Screens → Home ──
       if (isProfilePlayback && !isProfile) {
+        if (searchPlaybackReturn) {
+          setSearchPlaybackReturn(false);
+          setSearchPlaybackVideosMap({});
+          setProfilePlaybackUserId(null);
+          setProfilePlaybackVideoIds([]);
+          setShareOpenedFromProfile(false);
+          setShowSearch(true);
+          return true;
+        }
         skipNextProfileOpenLoadingRef.current = true;
         setIsProfile(true);
         setProfilePlaybackUserId(null);
@@ -23425,7 +23560,7 @@ useEffect(() => {
     showCamera, recordingFlowStep,
     editProfile,
     showChatScreen, showFollowers, showFollowing,
-    showInbox, showFriends, showSearch, isProfile, isProfilePlayback, selectedUser,
+    showInbox, showFriends, showSearch, isProfile, isProfilePlayback, searchPlaybackReturn, selectedUser,
     refetchBackendVideos, restoreHomeFeed, router.pathname,
   ]);
   // ── End Android Back Navigation ─────────────────────────────────────────
@@ -23614,6 +23749,8 @@ useEffect(() => {
       startProfileOpenLoading();
       setProfilePlaybackUserId(null);
       setProfilePlaybackVideoIds([]);
+      setSearchPlaybackReturn(false);
+      setSearchPlaybackVideosMap({});
       setSelectedUser(nextSelectedUser);
       // NOTE: global youtube/instagram/facebook state nahi badhate —
       // har user ka data uske apne video object se aata hai (displayUser)
@@ -23633,6 +23770,8 @@ useEffect(() => {
     const index = videoIds.indexOf(item.id);
     if (index === -1) return;
 
+    setSearchPlaybackReturn(false);
+    setSearchPlaybackVideosMap({});
     setProfilePlaybackUserId(item.user || item.userId || null);
     setProfilePlaybackVideoIds(videoIds);
     activeTabRef.current = false;
@@ -25039,7 +25178,9 @@ useEffect(() => {
       rotateAnim.setValue(0);
     }
     isRecordingRef.current = false;
+    isStoppingRecordingRef.current = false;
     setIsRecording(false);
+    setIsStoppingRecording(false);
   };
 
   if (!cameraRef.current) {
@@ -25096,15 +25237,25 @@ useEffect(() => {
 };
 
 const stopRecording = () => {
+  if (isStoppingRecordingRef.current) return;
   if (cameraRef.current && isRecordingRef.current) {
+    isStoppingRecordingRef.current = true;
+    setIsStoppingRecording(true);
+    try {
+      const quickPoster = cameraRef.current.captureLastFrameDataUrl?.();
+      if (quickPoster) {
+        setRecordedVideoPosterUri(quickPoster);
+      }
+    } catch {}
     try {
       cameraRef.current.stopRecording();
     } catch (e) {
       console.log('stopRecording error:', e);
+      isStoppingRecordingRef.current = false;
+      setIsStoppingRecording(false);
     }
   }
   isRecordingRef.current = false;
-  setIsRecording(false);
   void stopRecordingMusic();
 };
 
@@ -28711,9 +28862,9 @@ useEffect(() => {
         if (Math.abs(currentDist - pinchInitialDistanceRef.current) > 4) {
           cameraPinchMovedRef.current = true;
         }
-        // Instagram-fast logarithmic pinch: quick pinch-in effortlessly reaches 1x zoom out.
-        const ratio = Math.max(0.15, currentDist / Math.max(24, pinchInitialDistanceRef.current));
-        const logGain = ratio < 1 ? 1.6 : 1.35;
+        // Instagram-smooth logarithmic pinch with boundary re-anchoring.
+        const ratio = Math.max(0.25, currentDist / Math.max(30, pinchInitialDistanceRef.current));
+        const logGain = ratio < 1 ? 0.92 : 0.84;
         const rawZoom = pinchInitialZoomRef.current + Math.log(ratio) * logGain;
         const newZoom = Math.max(0, Math.min(1, rawZoom));
         if (rawZoom !== newZoom) {
@@ -28801,9 +28952,9 @@ useEffect(() => {
           cameraPinchMovedRef.current = true;
           return;
         }
-        // Instagram-fast logarithmic pinch with boundary re-anchoring so zoom-out is instant.
-        const ratio = Math.max(0.15, dist / Math.max(24, pinchStartDist));
-        const logGain = ratio < 1 ? 1.6 : 1.35;
+        // Instagram-smooth logarithmic pinch with boundary re-anchoring so zoom feels weighted and jitter-free.
+        const ratio = Math.max(0.25, dist / Math.max(30, pinchStartDist));
+        const logGain = ratio < 1 ? 0.92 : 0.84;
         const rawZoom = pinchStartZoom + Math.log(ratio) * logGain;
         const nextZoom = Math.max(0, Math.min(1, rawZoom));
         if (rawZoom !== nextZoom) {
@@ -29264,6 +29415,13 @@ useEffect(() => {
             overflow: 'hidden',
             backgroundColor: '#000',
           }}>
+            {recordedVideoPosterUri ? (
+              <Image
+                source={{ uri: recordedVideoPosterUri }}
+                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' }}
+                resizeMode="cover"
+              />
+            ) : null}
             <Video
               key={recordedVideoUri}
               source={{ uri: recordedVideoUri }}
@@ -33263,7 +33421,7 @@ useEffect(() => {
                       }}
                     >
                       <View style={{ width: 56, height: 74, backgroundColor: '#222', borderRadius: 8, marginRight: 14, overflow: 'hidden', flexShrink: 0 }}>
-                        <SearchVideoThumbnail item={item} />
+                        <SearchVideoThumbnail item={item} preferredQuality={mastiVideoQuality} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={[flowStyles.ttSheetRowLabel, { fontSize: 14 }]} numberOfLines={2}>{item.desc || item.title || item.name || 'Video'}</Text>
@@ -33958,7 +34116,7 @@ useEffect(() => {
 
 <View style={[styles.cameraBottomSection, { left: camFrameLeft, width: camFrameW, bottom: camBottomTrayActualH + 14 }]}>
 
-  {!isRecording && cameraTab === 'Camera' && (
+  {!isRecording && !isStoppingRecording && cameraTab === 'Camera' && (
     <>
       <View style={styles.timerOptions}>
         <TouchableOpacity onPress={() => { setRecordTime('3m'); recordTimeRef.current = '3m'; }}>
@@ -34002,7 +34160,7 @@ useEffect(() => {
 
   <View style={styles.recordButtonsRow}>
 
-    {!isRecording && (
+    {!isRecording && !isStoppingRecording && (
       <TouchableOpacity style={styles.sideBtn} onPress={() => setShowEffects(true)}>
         <View style={styles.sideBtnBox}>
           <Ionicons name="sparkles" size={21} color="white" />
@@ -34011,45 +34169,55 @@ useEffect(() => {
       </TouchableOpacity>
     )}
 
-<View style={[{ alignItems: 'center', justifyContent: 'center' }, styles.recordButtonWrap, Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' } as any) : null]}>
+<View style={[{ width: 90, height: 90, alignItems: 'center', justifyContent: 'center', position: 'relative' }, styles.recordButtonWrap, Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' } as any) : null]}>
 
-  <Animated.View
-    pointerEvents="none"
-    style={[
-      {
-        position: "absolute",
-      },
-      Platform.OS === 'web'
-        ? (isRecording ? ({ animation: 'mastiRecSpin 1.2s linear infinite', willChange: 'transform' } as any) : null)
-        : {
-            transform: [
-              {
-                rotate: rotateAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: ["0deg", "360deg"],
-                }),
-              },
-            ],
-          },
-    ]}
-  >
-    <Svg
-      width={84}
-      height={84}
+  {Platform.OS === 'web' ? (
+    <RecordProgressRing
+      isRecording={isRecording || isStoppingRecording}
+      maxSeconds={
+        cameraTab === 'Story'
+          ? 15
+          : recordTime === '3m'
+            ? 180
+            : recordTime === '60s'
+              ? 60
+              : 15
+      }
+    />
+  ) : (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        width: 90,
+        height: 90,
+        zIndex: 5,
+        transform: [{ rotate: '-90deg' }],
+      }}
     >
-      <Circle
-        cx="42"
-        cy="42"
-        r={radius}
-        stroke="#FE2C55"
-        strokeWidth={5}
-        fill="none"
-        strokeDasharray={circumference}
-        strokeDashoffset={Platform.OS === 'web' ? 0 : strokeDashoffset}
-        strokeLinecap="round"
-      />
-  </Svg>
-</Animated.View>
+      <Svg width={90} height={90}>
+        <Circle
+          cx="45"
+          cy="45"
+          r={41}
+          stroke="rgba(255,255,255,0.42)"
+          strokeWidth={4.5}
+          fill="none"
+        />
+        <Circle
+          cx="45"
+          cy="45"
+          r={41}
+          stroke="#FF2D55"
+          strokeWidth={4.5}
+          fill="none"
+          strokeDasharray={circumference}
+          strokeDashoffset={strokeDashoffset}
+          strokeLinecap="round"
+        />
+      </Svg>
+    </Animated.View>
+  )}
 
   
 <View
@@ -34069,6 +34237,7 @@ useEffect(() => {
       startedCountdownThisPressRef.current = false;
       startedRecordingThisTouchRef.current = false;
 
+      if (isStoppingRecordingRef.current) return;
       if (!isRecordingRef.current) {
         if (timerCountdownRef.current > 0) {
           startedCountdownThisPressRef.current = true;
@@ -34106,7 +34275,7 @@ useEffect(() => {
         return;
       }
       if (didDragRef.current) {
-        const sensitivity = moveY < 0 ? 0.0095 : 0.0078;
+        const sensitivity = moveY < 0 ? 0.0048 : 0.0042;
         const rawZoom = startZoom.current + moveY * sensitivity;
         const zoom = Math.max(0, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
@@ -34194,13 +34363,21 @@ useEffect(() => {
   } as any) : {})}
   style={[
     styles.recordBtn,
+    (isRecording || isStoppingRecording) && {
+      backgroundColor: 'rgba(0,0,0,0.28)',
+      borderColor: 'transparent',
+      borderWidth: 0,
+    },
     Platform.OS === 'web'
       ? ({
+          position: 'relative',
+          zIndex: 4,
           touchAction: 'none',
           userSelect: 'none',
           WebkitUserSelect: 'none',
           WebkitTouchCallout: 'none',
           cursor: 'pointer',
+          transition: 'background-color 160ms ease, border-color 160ms ease',
         } as any)
       : null,
   ]}
@@ -34209,19 +34386,24 @@ useEffect(() => {
     pointerEvents="none"
     style={[
       styles.recordBtnInner,
-      isRecording && {
-        backgroundColor: "#FF0000",
-        width: 26,
-        height: 26,
-        borderRadius: 6,
+      (isRecording || isStoppingRecording) && {
+        backgroundColor: '#FF2D55',
+        width: 28,
+        height: 28,
+        borderRadius: 7,
       },
+      Platform.OS === 'web'
+        ? ({
+            transition: 'width 180ms cubic-bezier(0.22, 1, 0.36, 1), height 180ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease',
+          } as any)
+        : null,
     ]}
   />
 </View>
 
 </View>
 
-{!isRecording && (
+{!isRecording && !isStoppingRecording && (
   <TouchableOpacity
     activeOpacity={0.7}
     hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
@@ -34251,7 +34433,7 @@ useEffect(() => {
 
 </View>
 
-{!isRecording && (
+{!isRecording && !isStoppingRecording && (
   <View
     style={{
       position: 'absolute',
@@ -35998,13 +36180,20 @@ const FiltersModal = () => {
                       }}
                     >
                     <View style={{ width: cellW, height: cellH, position: 'relative' }}>
-                      {video.url ? (
+                      {video.url ? (() => {
+                        const _soundGridNetTick = networkQualityTick;
+                        void _soundGridNetTick;
+                        const gridEffQ = feedVideoQualityOverrides[video.id] || mastiVideoQuality;
+                        const gridQualitySel = resolveMastiVideoQuality(video, gridEffQ);
+                        const gridStreamUrl = gridQualitySel?.url || video.url;
+                        return (
                         <Video
                           ref={(r) => { soundDetailVideoRefsArray.current[relatedVideos.indexOf(video)] = r; }}
                           videoId={video.id}
+                          preservePlaybackPosition
                           source={
                             getVideoPlaybackSource(
-                              getMastiBashQualityStreamUrl(video, 'auto') || video.url,
+                              gridStreamUrl,
                               video.id,
                               feedConnectivity === 'offline' ||
                                 (typeof navigator !== 'undefined' && !navigator.onLine),
@@ -36017,7 +36206,8 @@ const FiltersModal = () => {
                           isMuted={false}
                           useNativeControls={false}
                         />
-                      ) : (
+                        );
+                      })() : (
                         <Image
                           source={{ uri: video.thumbnail || video.url }}
                           style={{ width: '100%', height: '100%' }}
@@ -36157,21 +36347,48 @@ const FiltersModal = () => {
               <View style={{ flex: 1, backgroundColor: '#000' }}>
                 <StatusBar hidden={false} barStyle="light-content" />
                 {/* Full-screen video */}
+                {(() => {
+                  const _soundFsNetTick = networkQualityTick;
+                  void _soundFsNetTick;
+                  const fsEffQ = feedVideoQualityOverrides[fsVideo.id] || mastiVideoQuality;
+                  const fsQualitySel = resolveMastiVideoQuality(fsVideo, fsEffQ);
+                  const fsStreamUrl = fsQualitySel?.url || fsVideo.url;
+                  const fsIsOffline =
+                    feedConnectivity === 'offline' ||
+                    (typeof navigator !== 'undefined' && !navigator.onLine);
+                  return (
                 <Video
                   key={`sound-fs-${fsVideo.id}`}
                   videoId={fsVideo.id}
+                  retryKey={feedVideoRetryKeys[fsVideo.id] || 0}
+                  preservePlaybackPosition
                   source={
                     getVideoPlaybackSource(
-                      getMastiBashQualityStreamUrl(fsVideo, 'auto') || fsVideo.url,
+                      fsStreamUrl,
                       fsVideo.id,
-                      feedConnectivity === 'offline' ||
-                        (typeof navigator !== 'undefined' && !navigator.onLine),
+                      fsIsOffline,
                     ) || { uri: fsVideo.url }
                   }
                   style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
                   resizeMode="cover"
                   shouldPlay={Boolean(soundFullScreenVideo) && isAppForegroundActive && !showStoryViewer && !pendingStory}
                   isLooping
+                  onError={() => {
+                    if (fsIsOffline) return;
+                    const lowerQ = getLowerFeedVideoQuality(fsEffQ);
+                    const lowerSel = lowerQ ? resolveMastiVideoQuality(fsVideo, lowerQ) : null;
+                    if (lowerQ && lowerSel?.url && lowerSel.url !== fsStreamUrl) {
+                      setFeedVideoQualityOverrides((prev) => ({
+                        ...prev,
+                        [fsVideo.id]: lowerQ,
+                      }));
+                    } else if (fsStreamUrl !== fsVideo.url && fsVideo.url) {
+                      setFeedVideoRetryKeys((prev) => ({
+                        ...prev,
+                        [fsVideo.id]: (prev[fsVideo.id] || 0) + 1,
+                      }));
+                    }
+                  }}
                   isMuted={
                     Boolean(
                       shouldPlaySeparateSongAudio(fsVideo) &&
@@ -36242,6 +36459,8 @@ const FiltersModal = () => {
                     }
                   }}
                 />
+                  );
+                })()}
 
                 {/* Top bar */}
                 <View
@@ -38192,23 +38411,71 @@ setShowCamera(true);
     const queryLower = rawQuery.toLowerCase();
     const queryTokens = queryLower.split(/\s+/).filter(Boolean);
 
-    const openSearchVideo = (rawItem: any) => {
-      const existing = (videos || []).find(
-        (v: any) => String(v?.id) === String(rawItem?.id),
-      );
-      const mappedVideo = existing || mapBackendVideo(rawItem);
-      if (!mappedVideo) return;
-      setVideos((previous) =>
-        dedupeVideoItems([
-          mappedVideo,
-          ...previous.filter((video) => String(video.id) !== String(mappedVideo.id)),
-        ]),
-      );
+    const openSearchVideo = (rawItem: any, searchList?: any[]) => {
+      const feedById = new Map<string, any>();
+      (videos || []).forEach((v: any) => {
+        if (v && v.id !== undefined) feedById.set(String(v.id), v);
+      });
+      const resolveMapped = (entry: any) => {
+        if (!entry) return null;
+        const entryId = entry?.id !== undefined ? String(entry.id) : '';
+        const existing = entryId ? feedById.get(entryId) : null;
+        return existing || mapBackendVideo(entry) || entry;
+      };
+      const tappedVideo = resolveMapped(rawItem);
+      if (!tappedVideo || tappedVideo.id === undefined) return;
+      const sourceList = Array.isArray(searchList) && searchList.length > 0
+        ? searchList
+        : activeSearchVideos;
+      const seenIds = new Set<string>();
+      const nextMap: Record<string, any> = {};
+      const nextVideoIds: string[] = [];
+      sourceList.forEach((entry: any) => {
+        const mapped = resolveMapped(entry);
+        if (!mapped || mapped.id === undefined) return;
+        const idStr = String(mapped.id);
+        if (!idStr || seenIds.has(idStr)) return;
+        seenIds.add(idStr);
+        nextVideoIds.push(idStr);
+        nextMap[idStr] = mapped;
+      });
+      const tappedIdStr = String(tappedVideo.id);
+      if (!seenIds.has(tappedIdStr)) {
+        nextVideoIds.unshift(tappedIdStr);
+        nextMap[tappedIdStr] = tappedVideo;
+      }
+      const startIndex = Math.max(0, nextVideoIds.indexOf(tappedIdStr));
+      setSearchPlaybackVideosMap(nextMap);
+      setSearchPlaybackReturn(true);
+      setProfilePlaybackUserId(tappedVideo.user || tappedVideo.userId || null);
+      setProfilePlaybackVideoIds(nextVideoIds);
+      activeTabRef.current = false;
       setActiveTab(false);
-      setCurrentVideoIndex(0);
-      setPendingScrollVideoId(mappedVideo.id);
+      tabVideoIndicesRef.current.forYou = startIndex;
+      setCurrentVideoIndex(startIndex);
+      setCurrentVideoItem(tappedVideo);
+      setShareOpenedFromProfile(isVideoOwnedByCurrentUser(tappedVideo));
+      setIsManuallyPaused(false);
+      isManuallyPausedRef.current = false;
+      scrollX.setValue(width);
+      setIsProfile(false);
       setShowSearch(false);
-      setSearchQuery('');
+      requestAnimationFrame(() => {
+        try {
+          feedFlatListRef.current?.scrollToOffset({
+            offset: startIndex * feedItemHeight,
+            animated: false,
+          });
+        } catch {}
+        setTimeout(() => {
+          try {
+            feedFlatListRef.current?.scrollToIndex({
+              index: startIndex,
+              animated: false,
+            });
+          } catch {}
+        }, 60);
+      });
     };
 
     const getSearchVideoCreator = (item: any) => {
@@ -38806,7 +39073,7 @@ setShowCamera(true);
                                   return (
                                     <TouchableOpacity
                                       key={`hash-vid-${group.tag}-${String(item?.id ?? vIdx)}`}
-                                      onPress={() => openSearchVideo(item)}
+                                      onPress={() => openSearchVideo(item, group.videos)}
                                       activeOpacity={0.85}
                                       style={{
                                         width: hashCardWidth,
@@ -38817,7 +39084,7 @@ setShowCamera(true);
                                         position: 'relative',
                                       }}
                                     >
-                                      <SearchVideoThumbnail item={item} />
+                                      <SearchVideoThumbnail item={item} preferredQuality={mastiVideoQuality} />
                                       <LinearGradient
                                         colors={['transparent', 'rgba(0,0,0,0.68)']}
                                         style={{
@@ -38905,7 +39172,7 @@ setShowCamera(true);
                               return (
                                 <TouchableOpacity
                                   key={`search-vid-${String(item?.id ?? item?.url ?? index)}`}
-                                  onPress={() => openSearchVideo(item)}
+                                  onPress={() => openSearchVideo(item, activeSearchVideos)}
                                   activeOpacity={0.88}
                                   style={{ width: videoCardWidth }}
                                 >
@@ -38919,7 +39186,7 @@ setShowCamera(true);
                                       position: 'relative',
                                     }}
                                   >
-                                    <SearchVideoThumbnail item={item} />
+                                    <SearchVideoThumbnail item={item} preferredQuality={mastiVideoQuality} />
 
                                     <LinearGradient
                                       colors={['transparent', 'rgba(0,0,0,0.62)']}
@@ -39500,7 +39767,8 @@ setShowCamera(true);
     const shouldMountFeedVideo =
       layoutPreviewIndex !== null ||
       (tabIsActive && index >= currentVideoIndex - 2 && index <= currentVideoIndex + maxMountAhead);
-    const mountPinKey = `${tabKey}:${item.id}:${retryKey}:${effectiveVideoQuality}:${videoQualitySelection.source === 'hls' ? 'hls' : videoQualitySelection.quality}:${useProgressiveFallback ? 'original' : 'server'}`;
+    const feedSurfaceKey = isProfilePlayback ? 'profile' : tabKey;
+    const mountPinKey = `${feedSurfaceKey}:${item.id}:${retryKey}:${effectiveVideoQuality}:${videoQualitySelection.source === 'hls' ? 'hls' : videoQualitySelection.quality}:${useProgressiveFallback ? 'original' : 'server'}`;
     const allowAnyCachedQuality = isConfirmedOffline || !feedVideoQualityOverrides[item.id];
     const cachedBlobUrl = shouldMountFeedVideo
       ? (getCachedMediaUrlSync(rawFeedVideoPlaybackUrl, item.id, allowAnyCachedQuality) ||
@@ -39719,7 +39987,7 @@ setShowCamera(true);
               return (
                 <>
                   <Video
-                    key={`${tabKey}-${item.id}`}
+                    key={`${feedSurfaceKey}-${item.id}`}
                     videoId={item.id}
                     retryKey={retryKey}
                     preservePlaybackPosition
@@ -40625,7 +40893,7 @@ setShowCamera(true);
         )}
       </View>
     );
-  }, [activeTab, adsConfig, likedVideos, savedVideos, followingUsers, followingUserAliases, mastiBaseOwnFollowingList, expandedVideoDetailsId, currentVideoIndex, isSponsoredAdOverlayBlocked, selectedFilter, selectedEffect, selectedVideoAnimation, videoComments, liveLikeCounts, viewCounts, shareCounts, saveCounts, showCamera, recordedVideoUri, isUploading, isManuallyPaused, showSoundDetail, requireAuth, skipSponsoredAdSlot, feedConnectivity, feedVideoStates, feedVideoBufferingMap, feedVideoStartedMap, feedVideoFirstFrameMap, feedVideoQualityOverrides, feedVideoRetryKeys, feedVideoProgressiveFallbacks, videoCacheTick, mastiVideoQuality, networkQualityTick, refetchBackendVideos, clearOfflineVideoGraceTimer, scheduleOfflineVideoError, finishInitialFeedLoading, markFeedVideoStarted, markFeedVideoFirstFrame, clearFeedVideoFirstFrame, updateFeedVideoBuffering, isFeedInitialLoading, isLiveFeedLoaded, layoutPreviewIndex, profilePlaybackUserId, insets.top, insets.bottom, measuredTopMenuBottomDp, themeBorderRadius, themeFontFamily, themePrimaryColor, isDarkTheme, isCreatorVerified, isVideoOwnedByCurrentUser, postTagCandidates, openExternalAdLink, width, height]);
+  }, [activeTab, adsConfig, likedVideos, savedVideos, followingUsers, followingUserAliases, mastiBaseOwnFollowingList, expandedVideoDetailsId, currentVideoIndex, isSponsoredAdOverlayBlocked, selectedFilter, selectedEffect, selectedVideoAnimation, videoComments, liveLikeCounts, viewCounts, shareCounts, saveCounts, showCamera, recordedVideoUri, isUploading, isManuallyPaused, showSoundDetail, requireAuth, skipSponsoredAdSlot, feedConnectivity, feedVideoStates, feedVideoBufferingMap, feedVideoStartedMap, feedVideoFirstFrameMap, feedVideoQualityOverrides, feedVideoRetryKeys, feedVideoProgressiveFallbacks, videoCacheTick, mastiVideoQuality, networkQualityTick, refetchBackendVideos, clearOfflineVideoGraceTimer, scheduleOfflineVideoError, finishInitialFeedLoading, markFeedVideoStarted, markFeedVideoFirstFrame, clearFeedVideoFirstFrame, updateFeedVideoBuffering, isFeedInitialLoading, isLiveFeedLoaded, layoutPreviewIndex, isProfilePlayback, profilePlaybackUserId, insets.top, insets.bottom, measuredTopMenuBottomDp, themeBorderRadius, themeFontFamily, themePrimaryColor, isDarkTheme, isCreatorVerified, isVideoOwnedByCurrentUser, postTagCandidates, openExternalAdLink, width, height]);
 
   const renderRemoteLayoutItem = useCallback(({ item, index }) => {
     if (!item) return null;
@@ -43497,6 +43765,8 @@ setShowCamera(true);
                 setActiveTab(false);
                 setProfilePlaybackUserId(null);
                 setProfilePlaybackVideoIds([]);
+                setSearchPlaybackReturn(false);
+                setSearchPlaybackVideosMap({});
                 setPendingScrollVideoId(String(targetVideoId));
                 if (!videos.some((video: any) => String(video.id) === String(targetVideoId))) {
                   void refetchBackendVideos();
@@ -44994,7 +45264,7 @@ setShowCamera(true);
                                 ProfileVideoThumbnail uses a real image when
                                 available and otherwise renders the video's
                                 first frame, so the activity never stays blank. */}
-                            <ProfileVideoThumbnail item={activityVideo} coverPosition={activityVideo.coverFramePosition || 0} />
+                            <ProfileVideoThumbnail item={activityVideo} coverPosition={activityVideo.coverFramePosition || 0} preferredQuality={mastiVideoQuality} />
                           </View>
                         ) : activity.videoThumbnail ? (
                           <Image source={{ uri: activity.videoThumbnail }} style={{ width: 50, height: 64, borderRadius: 4, backgroundColor: '#222', marginLeft: 10 }} />
@@ -46963,7 +47233,7 @@ setShowCamera(true);
                             setShowShare(true);
                           }}
                         >
-                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} />
+                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} preferredQuality={mastiVideoQuality} />
                           {Boolean(pinnedVideos[item.id] || item.isPinned) && (
                             <View style={{
                               position: 'absolute',
@@ -47009,7 +47279,7 @@ setShowCamera(true);
                       )}
                       {isOwnProfile && userVideos.filter(v => v.privacy === 'private').map((item, privIdx) => (
                         <TouchableOpacity key={item.id || `priv-${privIdx}`} style={styles.videoItem} onPress={() => openProfileVideo(item, userVideos.filter(v => v.privacy === 'private'))}>
-                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} />
+                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} preferredQuality={mastiVideoQuality} />
                           <View style={styles.videoViews}><Ionicons name="lock-closed" size={14} color="white" /></View>
                         </TouchableOpacity>
                       ))}
@@ -47037,7 +47307,7 @@ setShowCamera(true);
                       )}
                       {userSavedVideos.map((item, sIdx) => (
                         <TouchableOpacity key={item.id || `saved-${sIdx}`} style={styles.videoItem} onPress={() => openProfileVideo(item, userSavedVideos)}>
-                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} />
+                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} preferredQuality={mastiVideoQuality} />
                           <View style={styles.videoViews}><Ionicons name="bookmark" size={14} color="white" /></View>
                         </TouchableOpacity>
                       ))}
@@ -47058,7 +47328,7 @@ setShowCamera(true);
                       )}
                       {userLikedVideos.map((item, lIdx) => (
                         <TouchableOpacity key={item.id || `liked-${lIdx}`} style={styles.videoItem} onPress={() => openProfileVideo(item, userLikedVideos)}>
-                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} />
+                          <ProfileVideoThumbnail item={item} coverPosition={item.coverFramePosition} preferredQuality={mastiVideoQuality} />
                           <View style={styles.videoViews}><Ionicons name="heart" size={14} color="#fe2c55" /></View>
                         </TouchableOpacity>
                       ))}
@@ -47480,6 +47750,12 @@ setShowCamera(true);
                       expandedVideoDetailsId,
                       isManuallyPaused,
                       currentVideoIndex,
+                      mastiVideoQuality,
+                      networkQualityTick,
+                      feedVideoQualityOverrides,
+                      videoCacheTick,
+                      feedConnectivity,
+                      isProfilePlayback,
                     }}
                     initialScrollIndex={0}
                     numColumns={remoteFeedLayout === 'grid' && layoutPreviewIndex === null ? 3 : 1}
@@ -47934,6 +48210,15 @@ setShowCamera(true);
           <TouchableOpacity
             style={[styles.profilePlaybackBackButton, { top: Math.max(16, insets.top + 8) }]}
             onPress={() => {
+              if (searchPlaybackReturn) {
+                setSearchPlaybackReturn(false);
+                setSearchPlaybackVideosMap({});
+                setProfilePlaybackUserId(null);
+                setProfilePlaybackVideoIds([]);
+                setShareOpenedFromProfile(false);
+                setShowSearch(true);
+                return;
+              }
               skipNextProfileOpenLoadingRef.current = true;
               setIsProfile(true);
               setProfilePlaybackUserId(null);
@@ -47941,7 +48226,7 @@ setShowCamera(true);
               setShareOpenedFromProfile(false);
             }}
             accessibilityRole="button"
-            accessibilityLabel="Back to profile"
+            accessibilityLabel={searchPlaybackReturn ? 'Back to search' : 'Back to profile'}
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           >
             <Ionicons name="arrow-back" size={24} color="#ffffff" />
@@ -48551,10 +48836,26 @@ setShowCamera(true);
                       : null),
                   }}
                 >
-                  {curStory.mediaType === 'video' ? (
+                  {curStory.mediaType === 'video' ? (() => {
+                    const _storyNetTick = networkQualityTick;
+                    void _storyNetTick;
+                    const storyIsOffline =
+                      feedConnectivity === 'offline' ||
+                      (typeof navigator !== 'undefined' && !navigator.onLine);
+                    const storyStreamUrl =
+                      getMastiBashQualityStreamUrl(
+                        { ...curStory, url: curStory.url || curStory.uri },
+                        mastiVideoQuality,
+                      ) || curStory.uri;
+                    return (
                     <Video
                       key={curStory.id}
-                      source={{ uri: curStory.uri }}
+                      videoId={curStory.id}
+                      preservePlaybackPosition
+                      source={
+                        getVideoPlaybackSource(storyStreamUrl, curStory.id, storyIsOffline) ||
+                        { uri: curStory.uri }
+                      }
                       style={{ width: '100%', height: '100%' }}
                       resizeMode="cover"
                       shouldPlay={!showStoryViewersSheet && !storyReplyFocused && !showOwnStoryMenu && !isStorySwipingDown}
@@ -48573,7 +48874,8 @@ setShowCamera(true);
                         }
                       }}
                     />
-                  ) : (
+                    );
+                  })() : (
                     <Image
                       source={{ uri: curStory.uri }}
                       style={{ width: '100%', height: '100%' }}
@@ -49257,7 +49559,18 @@ setShowCamera(true);
                       >
                         {curStory.mediaType === 'video' ? (
                           <Video
-                            source={{ uri: curStory.uri }}
+                            videoId={curStory.id}
+                            source={
+                              getVideoPlaybackSource(
+                                getMastiBashQualityStreamUrl(
+                                  { ...curStory, url: curStory.url || curStory.uri },
+                                  mastiVideoQuality,
+                                ) || curStory.uri,
+                                curStory.id,
+                                feedConnectivity === 'offline' ||
+                                  (typeof navigator !== 'undefined' && !navigator.onLine),
+                              ) || { uri: curStory.uri }
+                            }
                             style={{ width: '100%', height: '100%' }}
                             resizeMode="cover"
                             shouldPlay={false}
@@ -49906,6 +50219,7 @@ setShowCamera(true);
             item={mergedItem}
             coverPosition={mergedItem?.coverFramePosition || 0}
             preferAutoPreload
+            preferredQuality={mastiVideoQuality}
           />
         )}
         onOpenReel={(reel: any) => {

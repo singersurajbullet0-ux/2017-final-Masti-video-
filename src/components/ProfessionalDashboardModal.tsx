@@ -17,6 +17,7 @@ import { LocalizedText as Text } from '../lib/i18n';
 import { mastiEndpoints, mastiFetch, unwrapMastiResponse } from '../services/mastiApi';
 import { Video } from './ExpoMediaCompat';
 import { getCachedMediaUrlSync } from '../lib/videoCache';
+import { getMastiBashQualityStreamUrl } from '../lib/videoDelivery';
 import VerifiedBadge from './VerifiedBadge';
 import ProfessionalDashboardIcon from './ProfessionalDashboardIcon';
 
@@ -76,21 +77,28 @@ const DashboardReelCard = React.memo(({
   onPress?: () => void;
   renderThumbnail?: (item: any) => React.ReactNode;
 }) => {
+  const adaptiveVideoUri =
+    getMastiBashQualityStreamUrl(matchedReel || reel, 'auto') ||
+    getMastiBashQualityStreamUrl(reel || matchedReel, 'auto') ||
+    '';
   const videoUri =
     [
-      matchedReel?.qualityUrls?.['1080p'],
-      matchedReel?.qualityUrls?.['720p'],
-      matchedReel?.qualityUrls?.['480p'],
+      adaptiveVideoUri,
+      matchedReel?.hlsMasterUrl,
+      reel?.hlsMasterUrl,
       matchedReel?.url,
       matchedReel?.videoUrl,
-      reel?.qualityUrls?.['1080p'],
-      reel?.qualityUrls?.['720p'],
-      reel?.qualityUrls?.['480p'],
       reel?.videoUrl,
       reel?.fileUrl,
       reel?.url,
-      reel?.hlsMasterUrl,
-      matchedReel?.hlsMasterUrl,
+      matchedReel?.qualityUrls?.['360p'],
+      matchedReel?.qualityUrls?.['480p'],
+      matchedReel?.qualityUrls?.['720p'],
+      matchedReel?.qualityUrls?.['1080p'],
+      reel?.qualityUrls?.['360p'],
+      reel?.qualityUrls?.['480p'],
+      reel?.qualityUrls?.['720p'],
+      reel?.qualityUrls?.['1080p'],
     ].find((u) => typeof u === 'string' && u.trim() && !/^data:image\//i.test(u.trim())) || '';
 
   const imageUri =
@@ -205,8 +213,9 @@ const DashboardReelCard = React.memo(({
       ) : videoUri ? (
         <Video
           ref={videoRef}
+          videoId={mergedReel?.id}
           source={buildDashboardVideoSource(videoUri, mergedReel?.id)}
-          preload="auto"
+          preload="metadata"
           style={{ width: '100%', height: '100%', backgroundColor: '#171A1F' }}
           resizeMode="cover"
           shouldPlay={false}

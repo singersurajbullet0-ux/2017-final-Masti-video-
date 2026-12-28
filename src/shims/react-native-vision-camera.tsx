@@ -1,5 +1,6 @@
 import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from './react-native';
+import { getDevicePerfProfile } from '../lib/devicePerformance';
 
 const getInitialProfileIndex = (facing: 'user' | 'environment'): number => {
   try {
@@ -44,6 +45,7 @@ const CameraBase = forwardRef<any, any>(
     const activeDeviceIdRef = useRef<string | null>(null);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const recordCanvasRafRef = useRef<number | null>(null);
+    const recordVideoFrameCbRef = useRef<number | null>(null);
     const recordCanvasStreamRef = useRef<MediaStream | null>(null);
     const maxDurationTimerRef = useRef<any>(null);
     const recordedChunksRef = useRef<Blob[]>([]);
@@ -53,10 +55,26 @@ const CameraBase = forwardRef<any, any>(
     const targetZoomRef = useRef(Number(zoom) || 0);
     const renderedZoomRef = useRef(Number(zoom) || 0);
     const zoomRafIdRef = useRef<number | null>(null);
+    const lastZoomFrameAtRef = useRef(0);
+    const zoomAnimRef = useRef<{
+      active: boolean;
+      startZoom: number;
+      endZoom: number;
+      elapsedMs: number;
+      durationMs: number;
+    }>({
+      active: false,
+      startZoom: 0,
+      endZoom: 0,
+      elapsedMs: 0,
+      durationMs: 330,
+    });
     const lastImperativeZoomAtRef = useRef(0);
     const hwZoomCapsRef = useRef<{ min: number; max: number; base1x: number; ultraWideMin: number; maxRange: number; minNorm: number } | null>(null);
     const hwZoomSupportedRef = useRef(false);
     const hwZoomInFlightRef = useRef(false);
+    const hwZoomReqSeqRef = useRef(0);
+    const hwZoomWatchdogRef = useRef<any>(null);
     const lastSentHwNormZoomRef = useRef(-999);
     const lastSentHwValueRef = useRef(-999);
     const onZoomCapabilitiesRef = useRef<any>(props.onZoomCapabilities);
@@ -102,16 +120,52 @@ const CameraBase = forwardRef<any, any>(
       );
     };
 
+    // Instagram Reels-like deceleration curve: cubic-bezier(0.22, 1, 0.36, 1)
+    const easeOutReels = (t: number) => {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      const p1x = 0.22;
+      const p1y = 1.0;
+      const p2x = 0.36;
+      const p2y = 1.0;
+      const sampleX = (u: number) => {
+        const inv = 1 - u;
+        return 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+      };
+      const sampleDX = (u: number) => {
+        const inv = 1 - u;
+        return 3 * inv * inv * p1x + 6 * inv * u * (p2x - p1x) + 3 * u * u * (1 - p2x);
+      };
+      const sampleY = (u: number) => {
+        const inv = 1 - u;
+        return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+      };
+      let u = t;
+      for (let i = 0; i < 4; i++) {
+        const err = sampleX(u) - t;
+        const d = sampleDX(u);
+        if (Math.abs(err) < 1e-4 || Math.abs(d) < 1e-5) break;
+        u = Math.max(0, Math.min(1, u - err / d));
+      }
+      return sampleY(u);
+    };
+
+    const getNowMs = () =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+
     const buildVideoTransform = (normalizedZoom: number) => {
       const clamped = Math.max(0, Math.min(1, normalizedZoom));
       // When hardware camera zoom is active, avoid stacking duplicate CSS scale on top of hardware zoom.
       const cssZoomFactor = hwZoomSupportedRef.current ? 1 : Math.pow(3.5, clamped);
       const visualScale = cssZoomFactor * (isZoomEffectRef.current ? 1.16 : 1);
       const flipSign = (facingRef.current === 'user') !== isMirroredRef.current ? -1 : 1;
-      const parts: string[] = [];
+      // Keep translate3d(0, 0, 0) present at all zoom levels so GPU compositor layer never drops at 1.0x
+      const parts: string[] = ['translate3d(0, 0, 0)'];
       if (flipSign === -1) parts.push('scaleX(-1)');
-      if (visualScale > 1.0005) parts.push(`scale(${visualScale.toFixed(4)})`);
-      return parts.length > 0 ? parts.join(' ') : 'translate3d(0, 0, 0)';
+      if (visualScale > 1.0002) parts.push(`scale(${visualScale.toFixed(4)})`);
+      return parts.join(' ');
     };
 
     const flushHardwareZoom = (normalizedZoom: number) => {
@@ -119,71 +173,157 @@ const CameraBase = forwardRef<any, any>(
       const caps = hwZoomCapsRef.current;
       if (!stream || !caps || !hwZoomSupportedRef.current) return;
       const videoTrack = stream.getVideoTracks()[0];
-      if (!videoTrack) return;
+      if (!videoTrack || videoTrack.readyState !== 'live') return;
       const clamped = Math.max(caps.minNorm, Math.min(1, normalizedZoom));
       if (hwZoomInFlightRef.current) return;
       const hwZoom = normToHardwareZoom(clamped);
       const isBoundary = clamped === caps.minNorm || clamped === 0 || clamped === 1;
-      if (!isBoundary && Math.abs(hwZoom - lastSentHwValueRef.current) < 0.0015) return;
+      if (!isBoundary && Math.abs(hwZoom - lastSentHwValueRef.current) < 0.0008) return;
 
+      const reqSeq = ++hwZoomReqSeqRef.current;
       hwZoomInFlightRef.current = true;
       lastSentHwNormZoomRef.current = clamped;
       lastSentHwValueRef.current = hwZoom;
 
+      if (hwZoomWatchdogRef.current) {
+        clearTimeout(hwZoomWatchdogRef.current);
+      }
+      // Watchdog prevents zoom lockup if phone's Camera2 HAL stalls during a CPU hang
+      hwZoomWatchdogRef.current = setTimeout(() => {
+        hwZoomWatchdogRef.current = null;
+        if (hwZoomReqSeqRef.current !== reqSeq || !hwZoomInFlightRef.current) return;
+        hwZoomInFlightRef.current = false;
+        const desiredNorm = zoomAnimRef.current.active ? renderedZoomRef.current : targetZoomRef.current;
+        if (Math.abs(desiredNorm - lastSentHwNormZoomRef.current) > 0.002) {
+          flushHardwareZoom(desiredNorm);
+        }
+      }, 380);
+
       (videoTrack as any)
         .applyConstraints({ advanced: [{ zoom: hwZoom }] })
         .catch(() => {
+          if (hwZoomReqSeqRef.current !== reqSeq) return;
           hwZoomSupportedRef.current = false;
           if (videoRef.current) {
             videoRef.current.style.transform = buildVideoTransform(renderedZoomRef.current);
           }
         })
         .finally(() => {
+          if (hwZoomReqSeqRef.current !== reqSeq) return;
+          if (hwZoomWatchdogRef.current) {
+            clearTimeout(hwZoomWatchdogRef.current);
+            hwZoomWatchdogRef.current = null;
+          }
           hwZoomInFlightRef.current = false;
-          const nextZoom = renderedZoomRef.current;
-          const nextHw = normToHardwareZoom(nextZoom);
+          // During an eased transition, track the current interpolated frame; during live gestures, catch straight up to target.
+          const desiredNorm = zoomAnimRef.current.active ? renderedZoomRef.current : targetZoomRef.current;
+          const nextHw = normToHardwareZoom(desiredNorm);
           const needsFinalBoundaryFlush =
-            (targetZoomRef.current === caps.minNorm && lastSentHwNormZoomRef.current !== caps.minNorm) ||
-            (targetZoomRef.current === 0 && lastSentHwNormZoomRef.current !== 0) ||
-            (targetZoomRef.current === 1 && lastSentHwNormZoomRef.current !== 1);
-          if (needsFinalBoundaryFlush || Math.abs(nextHw - lastSentHwValueRef.current) >= 0.0015) {
-            flushHardwareZoom(zoomRafIdRef.current === null ? targetZoomRef.current : nextZoom);
+            (desiredNorm === caps.minNorm && lastSentHwNormZoomRef.current !== caps.minNorm) ||
+            (desiredNorm === 0 && lastSentHwNormZoomRef.current !== 0) ||
+            (desiredNorm === 1 && lastSentHwNormZoomRef.current !== 1);
+          if (needsFinalBoundaryFlush || Math.abs(nextHw - lastSentHwValueRef.current) >= 0.0008) {
+            flushHardwareZoom(desiredNorm);
           }
         });
     };
 
-    const scheduleZoomAnimation = () => {
+    const scheduleZoomAnimation = (animated = false, durationMs = 330) => {
+      const target = targetZoomRef.current;
+      const current = renderedZoomRef.current;
+
+      if (animated && Math.abs(target - current) > 0.001) {
+        const clampedDuration = Math.max(240, Math.min(400, durationMs));
+        zoomAnimRef.current = {
+          active: true,
+          startZoom: current,
+          endZoom: target,
+          elapsedMs: 0,
+          durationMs: clampedDuration,
+        };
+      } else {
+        zoomAnimRef.current.active = false;
+        if (hwZoomSupportedRef.current) {
+          flushHardwareZoom(target);
+        }
+      }
+
       if (zoomRafIdRef.current !== null) return;
-      const step = () => {
+      lastZoomFrameAtRef.current = getNowMs();
+
+      const step = (rafNow?: number) => {
         zoomRafIdRef.current = null;
-        const target = targetZoomRef.current;
-        const current = renderedZoomRef.current;
-        const diff = target - current;
-        const next = Math.abs(diff) < 0.0015 ? target : current + diff * 0.28;
+        const now = typeof rafNow === 'number' && rafNow > 0 ? rafNow : getNowMs();
+        const prevFrameAt = lastZoomFrameAtRef.current || now;
+        lastZoomFrameAtRef.current = now;
+        // Clamp per-frame delta so a brief phone hang never causes an abrupt 1-frame teleport jump
+        const rawDeltaMs = Math.max(1, now - prevFrameAt);
+        const clampedDeltaMs = Math.min(48, rawDeltaMs);
+        const dtSec = clampedDeltaMs / 1000;
+
+        const anim = zoomAnimRef.current;
+        const targetNow = targetZoomRef.current;
+        let next = targetNow;
+        let keepRunning = false;
+
+        if (anim.active) {
+          anim.elapsedMs += clampedDeltaMs;
+          const progress = Math.min(1, anim.elapsedMs / Math.max(1, anim.durationMs));
+          const eased = easeOutReels(progress);
+          next = progress >= 1 ? anim.endZoom : anim.startZoom + (anim.endZoom - anim.startZoom) * eased;
+          if (progress >= 1) {
+            anim.active = false;
+          } else {
+            keepRunning = true;
+          }
+        } else {
+          const diff = targetNow - renderedZoomRef.current;
+          if (Math.abs(diff) <= 0.0008) {
+            next = targetNow;
+          } else {
+            // Frame-rate-independent exponential smoothing (~96% settled in ~90ms across 60Hz/120Hz)
+            const alpha = 1 - Math.exp(-36 * dtSec);
+            next = renderedZoomRef.current + diff * alpha;
+            if (Math.abs(targetNow - next) <= 0.0008) {
+              next = targetNow;
+            } else {
+              keepRunning = true;
+            }
+          }
+        }
+
         renderedZoomRef.current = next;
 
         if (hwZoomSupportedRef.current) {
-          flushHardwareZoom(next);
+          // Drive native hardware camera zoom frame-by-frame during eased animations, or straight to target on finish/drag
+          flushHardwareZoom(anim.active ? next : targetNow);
         } else if (videoRef.current) {
           videoRef.current.style.transform = buildVideoTransform(next);
         }
 
-        if (Math.abs(target - next) > 0.0015) {
+        if (keepRunning) {
           if (typeof requestAnimationFrame === 'function') {
             zoomRafIdRef.current = requestAnimationFrame(step);
           }
-        } else if (hwZoomSupportedRef.current) {
-          flushHardwareZoom(target);
+        } else {
+          renderedZoomRef.current = targetNow;
+          if (hwZoomSupportedRef.current) {
+            flushHardwareZoom(targetNow);
+          } else if (videoRef.current) {
+            videoRef.current.style.transform = buildVideoTransform(targetNow);
+          }
         }
       };
+
       if (typeof requestAnimationFrame === 'function') {
         zoomRafIdRef.current = requestAnimationFrame(step);
       } else {
-        renderedZoomRef.current = targetZoomRef.current;
+        zoomAnimRef.current.active = false;
+        renderedZoomRef.current = target;
         if (videoRef.current) {
-          videoRef.current.style.transform = buildVideoTransform(renderedZoomRef.current);
+          videoRef.current.style.transform = buildVideoTransform(target);
         }
-        flushHardwareZoom(targetZoomRef.current);
+        flushHardwareZoom(target);
       }
     };
 
@@ -193,8 +333,9 @@ const CameraBase = forwardRef<any, any>(
       if (!el || !canvas || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
       try {
         const rect = el.getBoundingClientRect();
-        const targetW = Math.max(1, Math.round(rect.width || el.clientWidth || el.videoWidth));
-        const targetH = Math.max(1, Math.round(rect.height || el.clientHeight || el.videoHeight));
+        const scaleFactor = getDevicePerfProfile().isLowEnd ? 0.5 : 0.75;
+        const targetW = Math.max(1, Math.round((rect.width || el.clientWidth || el.videoWidth) * scaleFactor));
+        const targetH = Math.max(1, Math.round((rect.height || el.clientHeight || el.videoHeight) * scaleFactor));
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
@@ -272,23 +413,23 @@ const CameraBase = forwardRef<any, any>(
         }
       };
 
-      // Strictly prefer full-sensor 4:3/3:4 wide-FOV modes so Android Camera2 cannot pick cropped 16:9/1080p streams
+      // Strictly prefer full-sensor 4:3/3:4 wide-FOV HD modes so Android Camera2 cannot pick cropped low-res streams
       const exactPortrait43 = {
         aspectRatio: { exact: 3 / 4 },
-        width: { ideal: 960, max: 1200 },
-        height: { ideal: 1280, max: 1600 },
+        width: { ideal: 1080, max: 1440 },
+        height: { ideal: 1440, max: 1920 },
         frameRate: { ideal: 30, max: 30 },
       };
       const exactLandscape43 = {
         aspectRatio: { exact: 4 / 3 },
-        width: { ideal: 1280, max: 1600 },
-        height: { ideal: 960, max: 1200 },
+        width: { ideal: 1440, max: 1920 },
+        height: { ideal: 1080, max: 1440 },
         frameRate: { ideal: 30, max: 30 },
       };
       const capped43Fallback = {
         aspectRatio: { ideal: 3 / 4 },
-        width: { ideal: 640, max: 960 },
-        height: { ideal: 480, max: 960 },
+        width: { ideal: 1080, max: 1440 },
+        height: { ideal: 1440, max: 1920 },
         frameRate: { ideal: 30 },
       };
       const profiles = [exactPortrait43, exactLandscape43, capped43Fallback, {}];
@@ -463,6 +604,15 @@ const CameraBase = forwardRef<any, any>(
         }
         recordCanvasRafRef.current = null;
       }
+      if (recordVideoFrameCbRef.current !== null) {
+        const vid = videoRef.current as any;
+        if (vid && typeof vid.cancelVideoFrameCallback === 'function') {
+          try {
+            vid.cancelVideoFrameCallback(recordVideoFrameCbRef.current);
+          } catch {}
+        }
+        recordVideoFrameCbRef.current = null;
+      }
       if (recordCanvasStreamRef.current) {
         try {
           recordCanvasStreamRef.current.getVideoTracks().forEach((t) => {
@@ -482,11 +632,21 @@ const CameraBase = forwardRef<any, any>(
         }
         const hasAudioTrack = stream.getAudioTracks().length > 0;
 
-        // Ensure recorded video is ALWAYS upright portrait 9:16 HD (never sideways/landscape in Gallery)
+        // Use zero-copy direct hardware stream whenever upright & no software mirror/zoom overlay is needed;
+        // otherwise lock canvas capture 1:1 with decoded camera frames at 1080p HD so playback never stutters.
         let recordStream: MediaStream = stream;
         const el = videoRef.current;
         const isPortraitViewport = typeof window === 'undefined' ? true : window.innerHeight >= window.innerWidth;
+        const mirroredAtStart = (facingRef.current === 'user') !== isMirroredRef.current;
+        const isSourceLandscape = Boolean(el && el.videoWidth > 0 && el.videoHeight > 0 && el.videoWidth > el.videoHeight);
+        const needsCanvas =
+          mirroredAtStart ||
+          isZoomEffectRef.current ||
+          !hwZoomSupportedRef.current ||
+          (isPortraitViewport && isSourceLandscape);
+
         if (
+          needsCanvas &&
           el &&
           el.videoWidth > 0 &&
           el.videoHeight > 0 &&
@@ -495,13 +655,20 @@ const CameraBase = forwardRef<any, any>(
         ) {
           const probeCanvas = document.createElement('canvas');
           if (typeof (probeCanvas as any).captureStream === 'function') {
+            const devPerf = getDevicePerfProfile();
             const srcLong = Math.max(el.videoWidth, el.videoHeight);
-            const targetW = srcLong >= 1440 ? 1080 : 720;
-            const targetH = srcLong >= 1440 ? 1920 : 1280;
+            const use1080 = !devPerf.isLowEnd && srcLong >= 1080;
+            const targetW = use1080 ? 1080 : 720;
+            const targetH = use1080 ? 1920 : 1280;
             probeCanvas.width = targetW;
             probeCanvas.height = targetH;
-            const ctx = probeCanvas.getContext('2d');
+            const ctx = (probeCanvas.getContext('2d', { alpha: false, desynchronized: true } as any) ||
+              probeCanvas.getContext('2d')) as CanvasRenderingContext2D | null;
             if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = devPerf.isLowEnd ? 'medium' : 'high';
+
+              let canvasVideoTrack: any = null;
               const drawPortraitFrame = () => {
                 const vid = videoRef.current;
                 if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return;
@@ -525,23 +692,51 @@ const CameraBase = forwardRef<any, any>(
                   }
                   ctx.drawImage(vid, dx, dy, drawW, drawH);
                   ctx.restore();
+                  if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === 'function') {
+                    canvasVideoTrack.requestFrame();
+                  }
                 } catch {}
               };
 
-              // Paint frame 0 immediately so clip never starts black, then pump at steady ~30fps
+              const probeStreamCheck: MediaStream = (probeCanvas as any).captureStream(0);
+              const probeTrack: any = probeStreamCheck.getVideoTracks()[0];
+              const supportsManualRequestFrame = Boolean(probeTrack && typeof probeTrack.requestFrame === 'function');
+              const canvasStream: MediaStream = supportsManualRequestFrame
+                ? probeStreamCheck
+                : (() => {
+                    try { probeTrack?.stop?.(); } catch {}
+                    return (probeCanvas as any).captureStream(30);
+                  })();
+              canvasVideoTrack = supportsManualRequestFrame ? probeTrack : null;
+
+              // Paint frame 0 immediately so clip never starts black
               drawPortraitFrame();
-              let lastDrawTs = 0;
-              const pump = (ts: number) => {
-                if (ts - lastDrawTs >= 28) {
-                  lastDrawTs = ts;
+
+              if (typeof (el as any).requestVideoFrameCallback === 'function') {
+                const pumpRvfc = () => {
                   drawPortraitFrame();
-                }
-                recordCanvasRafRef.current = requestAnimationFrame(pump);
-              };
-              if (typeof requestAnimationFrame === 'function') {
-                recordCanvasRafRef.current = requestAnimationFrame(pump);
+                  const vid = videoRef.current as any;
+                  if (vid && typeof vid.requestVideoFrameCallback === 'function') {
+                    recordVideoFrameCbRef.current = vid.requestVideoFrameCallback(pumpRvfc);
+                  }
+                };
+                recordVideoFrameCbRef.current = (el as any).requestVideoFrameCallback(pumpRvfc);
+              } else if (typeof requestAnimationFrame === 'function') {
+                let lastVideoTime = -1;
+                const pumpRaf = () => {
+                  const vid = videoRef.current;
+                  if (vid) {
+                    const ct = vid.currentTime;
+                    if (ct !== lastVideoTime || supportsManualRequestFrame) {
+                      lastVideoTime = ct;
+                      drawPortraitFrame();
+                    }
+                  }
+                  recordCanvasRafRef.current = requestAnimationFrame(pumpRaf);
+                };
+                recordCanvasRafRef.current = requestAnimationFrame(pumpRaf);
               }
-              const canvasStream: MediaStream = (probeCanvas as any).captureStream(30);
+
               recordCanvasStreamRef.current = canvasStream;
               recordStream = new MediaStream([
                 ...canvasStream.getVideoTracks(),
@@ -578,21 +773,29 @@ const CameraBase = forwardRef<any, any>(
         try {
           recorder = new MediaRecorder(recordStream, {
             ...(mimeType ? { mimeType } : {}),
-            videoBitsPerSecond: 6_000_000,
+            videoBitsPerSecond: 10_000_000,
             ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
           });
         } catch {
           try {
             recorder = new MediaRecorder(recordStream, {
               ...(mimeType ? { mimeType } : {}),
-              videoBitsPerSecond: 3_500_000,
-              ...(hasAudioTrack ? { audioBitsPerSecond: 96_000 } : {}),
+              videoBitsPerSecond: 6_500_000,
+              ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
             });
           } catch {
             try {
-              recorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+              recorder = new MediaRecorder(recordStream, {
+                ...(mimeType ? { mimeType } : {}),
+                videoBitsPerSecond: 3_500_000,
+                ...(hasAudioTrack ? { audioBitsPerSecond: 96_000 } : {}),
+              });
             } catch {
-              recorder = new MediaRecorder(recordStream);
+              try {
+                recorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+              } catch {
+                recorder = new MediaRecorder(recordStream);
+              }
             }
           }
         }
@@ -602,7 +805,7 @@ const CameraBase = forwardRef<any, any>(
         lastRecordedPosterRef.current = '';
         isRecordingNowRef.current = true;
         if (videoRef.current) {
-          videoRef.current.style.transition = 'opacity 180ms ease-out';
+          videoRef.current.style.transition = 'opacity 140ms ease-out';
         }
 
         recorder.ondataavailable = (event) => {
@@ -613,7 +816,7 @@ const CameraBase = forwardRef<any, any>(
           cleanupRecordCanvas();
           isRecordingNowRef.current = false;
           if (videoRef.current) {
-            videoRef.current.style.transition = 'opacity 180ms ease-out, filter 160ms ease-out';
+            videoRef.current.style.transition = 'opacity 140ms ease-out, filter 160ms ease-out';
           }
           if (maxDurationTimerRef.current) {
             clearTimeout(maxDurationTimerRef.current);
@@ -621,6 +824,7 @@ const CameraBase = forwardRef<any, any>(
           }
           const posterUri = lastRecordedPosterRef.current || captureFastPosterDataUrl() || '';
           const blob = new Blob(recordedChunksRef.current, { type: effectiveMimeType });
+          recordedChunksRef.current = [];
           const uri = URL.createObjectURL(blob);
           if (resolveRecordingRef.current) {
             resolveRecordingRef.current({ uri, ...(posterUri ? { posterUri } : {}) });
@@ -629,10 +833,10 @@ const CameraBase = forwardRef<any, any>(
         };
 
         try {
-          // Gentle timeslice keeps RAM & stop-time mux latency low across short and long clips
-          recorder.start(1000);
-        } catch {
+          // Single contiguous recording (no 1s fMP4 slicing) eliminates 1-second boundary stutters during Review playback
           recorder.start();
+        } catch {
+          recorder.start(1000);
         }
 
         if (maxDuration) {
@@ -739,11 +943,11 @@ const CameraBase = forwardRef<any, any>(
           return { path: '' };
         }
       },
-      setZoom: (nextZoom: number) => {
+      setZoom: (nextZoom: number, options?: { animated?: boolean; durationMs?: number }) => {
         const clamped = clampNormZoom(nextZoom);
         lastImperativeZoomAtRef.current = Date.now();
         targetZoomRef.current = clamped;
-        scheduleZoomAnimation();
+        scheduleZoomAnimation(Boolean(options?.animated), options?.durationMs ?? 330);
       },
       setTorch: (enabled: boolean) => {
         const nextOn = Boolean(enabled);
@@ -755,6 +959,12 @@ const CameraBase = forwardRef<any, any>(
     }));
 
     const configureTrackBeforeReveal = async (stream: MediaStream) => {
+      zoomAnimRef.current.active = false;
+      ++hwZoomReqSeqRef.current;
+      if (hwZoomWatchdogRef.current) {
+        clearTimeout(hwZoomWatchdogRef.current);
+        hwZoomWatchdogRef.current = null;
+      }
       hwZoomCapsRef.current = null;
       hwZoomSupportedRef.current = false;
       hwZoomInFlightRef.current = false;
@@ -775,7 +985,7 @@ const CameraBase = forwardRef<any, any>(
           if (caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
             const base1x = caps.zoom.min <= 1 && caps.zoom.max >= 1 ? 1 : caps.zoom.min;
             const ultraWideMin = caps.zoom.min < base1x ? Math.max(caps.zoom.min, 0.5) : base1x;
-            const maxRange = Math.min(caps.zoom.max, Math.max(base1x * 8, 8));
+            const maxRange = Math.min(caps.zoom.max, Math.max(base1x * 6, 6));
             const minNorm = ultraWideMin < base1x ? -0.35 : 0;
             hwZoomCapsRef.current = {
               min: caps.zoom.min,
@@ -921,6 +1131,12 @@ const CameraBase = forwardRef<any, any>(
         isMounted = false;
         clearTorchRetryTimer();
         cleanupRecordCanvas();
+        zoomAnimRef.current.active = false;
+        ++hwZoomReqSeqRef.current;
+        if (hwZoomWatchdogRef.current) {
+          clearTimeout(hwZoomWatchdogRef.current);
+          hwZoomWatchdogRef.current = null;
+        }
         if (zoomRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(zoomRafIdRef.current);
           zoomRafIdRef.current = null;
@@ -953,12 +1169,13 @@ const CameraBase = forwardRef<any, any>(
     }, [isTorchOn, isStreamReady, facing]);
 
     useEffect(() => {
-      // Never let throttled React state re-renders pull active live gesture zoom backwards
-      if (Date.now() - lastImperativeZoomAtRef.current < 260) return;
+      // Never let throttled React state re-renders pull active live gestures or eased zoom transitions backwards
+      if (zoomAnimRef.current.active || Date.now() - lastImperativeZoomAtRef.current < 480) return;
       const normalized = clampNormZoom(zoom);
       if (Math.abs(targetZoomRef.current - normalized) > 0.001) {
+        const shouldAnimate = Math.abs(normalized - renderedZoomRef.current) > 0.08;
         targetZoomRef.current = normalized;
-        scheduleZoomAnimation();
+        scheduleZoomAnimation(shouldAnimate, 330);
       }
     }, [zoom]);
 

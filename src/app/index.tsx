@@ -5087,11 +5087,15 @@ const RecordProgressRing = React.memo(({
       }
       return;
     }
-    const startTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const durationMs = Math.max(1000, (maxSeconds || 15) * 1000);
+    let startTs: number | null = null;
     let rafId: number | null = null;
     const tick = (nowTs: number) => {
-      const elapsed = Math.max(0, nowTs - startTs);
+      const ts = typeof nowTs === 'number' && nowTs > 0
+        ? nowTs
+        : (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+      if (startTs === null) startTs = ts;
+      const elapsed = Math.max(0, ts - startTs);
       const frac = Math.min(1, elapsed / durationMs);
       const offset = circ * (1 - frac);
       if (circleRef.current?.setAttribute) {
@@ -11879,6 +11883,8 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
   const [storyViewerTarget, setStoryViewerTarget] = useState<any>(null);
   const [showStoryViewersSheet, setShowStoryViewersSheet] = useState(false);
   const [storyViewerProgress, setStoryViewerProgress] = useState(0);
+  const storyProgressRatioRef = useRef(0);
+  const storyProgressFillNodeRef = useRef<any>(null);
   const [storyReplyText, setStoryReplyText] = useState('');
   const [storyReplyFocused, setStoryReplyFocused] = useState(false);
   const [storySendingReply, setStorySendingReply] = useState(false);
@@ -12750,17 +12756,25 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
     };
   }, [userId, mastiBaseUserId, appAuth.currentUser?.uid, showFriends]);
 
-  // Save active (< 24h) stories to localStorage (never wiped on logout)
+  // Save active (< 24h) stories to localStorage (debounced to keep main thread smooth)
+  const lastSavedStoriesJsonRef = useRef('');
   useEffect(() => {
-    try {
-      if (typeof localStorage === 'undefined') return;
-      const now = Date.now();
-      const persistable = userStories.filter((s: any) => {
-        const exp = Number(s?.expiresAt) || (Number(s?.createdAt) || 0) + 24 * 60 * 60 * 1000;
-        return exp > now && !String(s.uri || '').startsWith('blob:');
-      });
-      localStorage.setItem('@masti_user_stories_v1', JSON.stringify(persistable));
-    } catch {}
+    if (typeof localStorage === 'undefined') return;
+    const timer = setTimeout(() => {
+      try {
+        const now = Date.now();
+        const persistable = userStories.filter((s: any) => {
+          const exp = Number(s?.expiresAt) || (Number(s?.createdAt) || 0) + 24 * 60 * 60 * 1000;
+          return exp > now && !String(s.uri || '').startsWith('blob:');
+        });
+        const serialized = JSON.stringify(persistable);
+        if (serialized !== lastSavedStoriesJsonRef.current) {
+          lastSavedStoriesJsonRef.current = serialized;
+          localStorage.setItem('@masti_user_stories_v1', serialized);
+        }
+      } catch {}
+    }, 400);
+    return () => clearTimeout(timer);
   }, [userStories]);
 
   // Only remove stories automatically after their full 24 hours are complete
@@ -12806,6 +12820,10 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
   }, [showStoryViewer, showStoryViewersSheet, storyViewerIndex, activeViewerStories]);
   useEffect(() => {
     if (!showStoryViewer || activeViewerStories.length === 0) {
+      storyProgressRatioRef.current = 0;
+      if (storyProgressFillNodeRef.current?.style) {
+        storyProgressFillNodeRef.current.style.width = '0%';
+      }
       setStoryViewerProgress(0);
       storyImageElapsedRef.current = { storyId: '', elapsedMs: 0 };
       return;
@@ -12816,6 +12834,10 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
     const isNewStory = storyImageElapsedRef.current.storyId !== currentStory.id;
     if (isNewStory) {
       storyImageElapsedRef.current = { storyId: currentStory.id, elapsedMs: 0 };
+      storyProgressRatioRef.current = 0;
+      if (storyProgressFillNodeRef.current?.style) {
+        storyProgressFillNodeRef.current.style.width = '0%';
+      }
       setStoryViewerProgress(0);
     }
     if (currentStory.mediaType === 'video' || showStoryViewersSheet || storyReplyFocused || showOwnStoryMenu || isStorySwipingDown) return;
@@ -12829,7 +12851,12 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
       const elapsed = storyImageElapsedRef.current.elapsedMs + dt;
       storyImageElapsedRef.current = { storyId: currentStory.id, elapsedMs: elapsed };
       const ratio = Math.max(0, Math.min(1, elapsed / STORY_IMAGE_DURATION_MS));
-      setStoryViewerProgress(ratio);
+      storyProgressRatioRef.current = ratio;
+      if (Platform.OS === 'web' && storyProgressFillNodeRef.current?.style) {
+        storyProgressFillNodeRef.current.style.width = `${(ratio * 100).toFixed(1)}%`;
+      } else {
+        setStoryViewerProgress(ratio);
+      }
       if (elapsed >= STORY_IMAGE_DURATION_MS) {
         clearInterval(interval);
         storyImageElapsedRef.current = { storyId: '', elapsedMs: 0 };
@@ -15529,7 +15556,11 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
     }
   }, []);
 
-  const applyLiveCameraZoom = useCallback((nextZoom: number, forceStateSync = false) => {
+  const applyLiveCameraZoom = useCallback((
+    nextZoom: number,
+    forceStateSync = false,
+    options?: { animated?: boolean; durationMs?: number },
+  ) => {
     const minNorm = cameraMinZoomNormRef.current;
     const clamped = Math.max(minNorm, Math.min(1, Number(nextZoom) || 0));
     const snapped =
@@ -15542,9 +15573,9 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
             : clamped;
     cameraZoomRef.current = snapped;
 
-    // Pass exact target to CameraBase; CameraBase runs a single critically-damped 60/120fps RAF spring.
+    // Pass exact target to CameraBase; CameraBase runs 60fps time-based eased transitions or live gesture smoothing.
     try {
-      (cameraRef.current as any)?.setZoom?.(snapped);
+      (cameraRef.current as any)?.setZoom?.(snapped, options);
     } catch {}
 
     const now = Date.now();
@@ -15644,7 +15675,8 @@ const recordButtonResponder = useRef(
 
       if (didDragRef.current) {
         const minNorm = cameraMinZoomNormRef.current;
-        const rawZoom = startZoom.current + moveY * 0.0038;
+        const dragSensitivity = 1 / Math.max(155, height * 0.21);
+        const rawZoom = startZoom.current + moveY * dragSensitivity;
         const zoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
           // Re-anchor when clamped at bounds so reversing direction responds immediately.
@@ -16085,6 +16117,59 @@ const isFeedTouchingRef = useRef(false);
 
 const isProfilePlayback = profilePlaybackVideoIds.length > 0;
 isProfilePlaybackRef.current = isProfilePlayback;
+
+const feedFlatListExtraData = useMemo(
+  () => ({
+    followingUsers,
+    followingUserAliases,
+    mastiBaseOwnFollowingList,
+    likedVideos,
+    savedVideos,
+    liveLikeCounts,
+    viewCounts,
+    shareCounts,
+    saveCounts,
+    expandedVideoDetailsId,
+    isManuallyPaused,
+    currentVideoIndex,
+    mastiVideoQuality,
+    networkQualityTick,
+    feedVideoQualityOverrides,
+    videoCacheTick,
+    feedConnectivity,
+    isProfilePlayback,
+    feedVideoStates,
+    feedVideoBufferingMap,
+    feedVideoFirstFrameMap,
+    feedVideoStartedMap,
+    feedVideoRetryKeys,
+  }),
+  [
+    followingUsers,
+    followingUserAliases,
+    mastiBaseOwnFollowingList,
+    likedVideos,
+    savedVideos,
+    liveLikeCounts,
+    viewCounts,
+    shareCounts,
+    saveCounts,
+    expandedVideoDetailsId,
+    isManuallyPaused,
+    currentVideoIndex,
+    mastiVideoQuality,
+    networkQualityTick,
+    feedVideoQualityOverrides,
+    videoCacheTick,
+    feedConnectivity,
+    isProfilePlayback,
+    feedVideoStates,
+    feedVideoBufferingMap,
+    feedVideoFirstFrameMap,
+    feedVideoStartedMap,
+    feedVideoRetryKeys,
+  ],
+);
 canSwipeTabsRef.current =
   !isAdSkipScrollLocked &&
   !isProfilePlayback &&
@@ -16432,13 +16517,20 @@ useEffect(() => {
         return;
       }
     }
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
-      if (!cancelled) {
+    const scheduleCacheTick = (delayMs: number) => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (cancelled) return;
+        // Never trigger a FlatList/root re-render in the middle of an active finger swipe
+        if (isFeedTouchingRef.current) {
+          scheduleCacheTick(220);
+          return;
+        }
         setVideoCacheTick((t) => (t + 1) % 1000000);
-      }
-    }, DEVICE_PERF.isLowEnd ? 180 : 80);
+      }, delayMs);
+    };
+    scheduleCacheTick(DEVICE_PERF.isLowEnd ? 180 : 80);
   });
   return () => {
     cancelled = true;
@@ -29007,10 +29099,10 @@ useEffect(() => {
           cameraPinchMovedRef.current = true;
           return;
         }
-        // Instagram-smooth logarithmic pinch with boundary re-anchoring so zoom feels weighted and jitter-free.
+        // Instagram-fast logarithmic pinch with boundary re-anchoring so zoom-in and zoom-out feel immediate.
         const minNorm = cameraMinZoomNormRef.current;
         const ratio = Math.max(0.25, dist / Math.max(30, pinchStartDist));
-        const rawZoom = pinchStartZoom + Math.log(ratio) * 0.78;
+        const rawZoom = pinchStartZoom + Math.log(ratio) * 1.15;
         const nextZoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== nextZoom) {
           pinchStartDist = dist;
@@ -29483,6 +29575,7 @@ useEffect(() => {
               source={{ uri: recordedVideoUri }}
               posterSource={recordedVideoPosterUri ? { uri: recordedVideoPosterUri } : undefined}
               usePoster={Boolean(recordedVideoPosterUri)}
+              preload="auto"
               videoAnimation={rvFilter.webAnimation}
               style={[
                 { width: '100%', height: '100%' },
@@ -34150,7 +34243,7 @@ useEffect(() => {
   <TouchableOpacity
     activeOpacity={0.8}
     onPress={() => {
-      applyLiveCameraZoom(0, true);
+      applyLiveCameraZoom(0, true, { animated: true, durationMs: 330 });
     }}
     style={{
       position: "absolute",
@@ -34341,7 +34434,8 @@ useEffect(() => {
       }
       if (didDragRef.current) {
         const minNorm = cameraMinZoomNormRef.current;
-        const rawZoom = startZoom.current + moveY * 0.0038;
+        const dragSensitivity = 1 / Math.max(155, height * 0.21);
+        const rawZoom = startZoom.current + moveY * dragSensitivity;
         const zoom = Math.max(minNorm, Math.min(1, rawZoom));
         if (rawZoom !== zoom) {
           // Re-anchor at bounds so sliding down to zoom out responds immediately.
@@ -39985,7 +40079,13 @@ setShowCamera(true);
       }
     }
     return (
-      <View style={[styles.videoFullScreen, { width, height: feedItemHeight }]}>
+      <View
+        style={[
+          styles.videoFullScreen,
+          { width, height: feedItemHeight },
+          Platform.OS === 'web' ? ({ contain: 'layout style paint' } as any) : null,
+        ]}
+      >
         {/* ✅ ADDED: double-tap-to-like wrapper around the video */}
         <TouchableWithoutFeedback onPress={() => handleVideoTap(item)}>
           <View
@@ -47799,29 +47899,11 @@ setShowCamera(true);
                           overscrollBehaviorY: 'contain',
                           scrollSnapType: remoteFeedLayout === 'reels' && layoutPreviewIndex === null ? 'y mandatory' : undefined,
                           WebkitOverflowScrolling: 'touch',
+                          willChange: 'scroll-position',
                         } as any)
                       : { flex: 1 }}
                     data={pageData}
-                    extraData={{
-                      followingUsers,
-                      followingUserAliases,
-                      mastiBaseOwnFollowingList,
-                      likedVideos,
-                      savedVideos,
-                      liveLikeCounts,
-                      viewCounts,
-                      shareCounts,
-                      saveCounts,
-                      expandedVideoDetailsId,
-                      isManuallyPaused,
-                      currentVideoIndex,
-                      mastiVideoQuality,
-                      networkQualityTick,
-                      feedVideoQualityOverrides,
-                      videoCacheTick,
-                      feedConnectivity,
-                      isProfilePlayback,
-                    }}
+                    extraData={isTabActivePage ? feedFlatListExtraData : 'inactive'}
                     initialScrollIndex={0}
                     numColumns={remoteFeedLayout === 'grid' && layoutPreviewIndex === null ? 3 : 1}
                     columnWrapperStyle={remoteFeedLayout === 'grid' && layoutPreviewIndex === null
@@ -48028,8 +48110,13 @@ setShowCamera(true);
                           clearTimeout(webFeedScrollSettleTimersRef.current[tabSlotKey]);
                         }
                         const distFromSnap = Math.abs(scrollY - approxIdx * feedItemHeight);
+                        const trackedIdx = tabPage.isFollowingTab
+                          ? tabVideoIndicesRef.current.following
+                          : tabVideoIndicesRef.current.forYou;
                         if (distFromSnap <= 12 && isTabActivePage && !isFeedTouchingRef.current) {
-                          syncSettledFeedIndex(approxIdx, pageData[approxIdx], tabPage.isFollowingTab);
+                          if (trackedIdx !== approxIdx) {
+                            syncSettledFeedIndex(approxIdx, pageData[approxIdx], tabPage.isFollowingTab);
+                          }
                         } else {
                           webFeedScrollSettleTimersRef.current[tabSlotKey] = setTimeout(() => {
                             delete webFeedScrollSettleTimersRef.current[tabSlotKey];
@@ -48930,9 +49017,18 @@ setShowCamera(true);
                       onPlaybackStatusUpdate={(st: any) => {
                         if (st?.durationMillis && st.durationMillis > 0 && typeof st.positionMillis === 'number') {
                           const ratio = Math.max(0, Math.min(1, st.positionMillis / st.durationMillis));
-                          setStoryViewerProgress(ratio);
+                          storyProgressRatioRef.current = ratio;
+                          if (Platform.OS === 'web' && storyProgressFillNodeRef.current?.style) {
+                            storyProgressFillNodeRef.current.style.width = `${(ratio * 100).toFixed(1)}%`;
+                          } else {
+                            setStoryViewerProgress(ratio);
+                          }
                         }
                         if (st?.didJustFinish) {
+                          storyProgressRatioRef.current = 1;
+                          if (storyProgressFillNodeRef.current?.style) {
+                            storyProgressFillNodeRef.current.style.width = '100%';
+                          }
                           setStoryViewerProgress(1);
                           if (safeIdx + 1 < activeViewerStories.length) setStoryViewerIndex(safeIdx + 1);
                           else closeAllStoryOverlays();
@@ -49062,11 +49158,12 @@ setShowCamera(true);
                 <View style={{ position: 'absolute', top: isViewingOwnStory ? 6 : 10, left: 10, right: 10, zIndex: 12 }}>
                   <View style={{ flexDirection: 'row', gap: 4, marginBottom: 10 }}>
                     {activeViewerStories.map((s, i) => {
+                      const activeRatio = Platform.OS === 'web' ? storyProgressRatioRef.current : storyViewerProgress;
                       const fillPct =
                         i < safeIdx
                           ? 100
                           : i === safeIdx
-                            ? Math.round(Math.max(0, Math.min(1, storyViewerProgress)) * 100)
+                            ? Math.round(Math.max(0, Math.min(1, activeRatio)) * 100)
                             : 0;
                       return (
                         <View
@@ -49080,6 +49177,7 @@ setShowCamera(true);
                           }}
                         >
                           <View
+                            ref={i === safeIdx ? storyProgressFillNodeRef : undefined}
                             style={{
                               width: `${fillPct}%`,
                               height: '100%',

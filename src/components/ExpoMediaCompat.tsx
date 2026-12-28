@@ -562,6 +562,7 @@ export const Video = forwardRef<any, any>((props, ref) => {
   const lastRetryKeyRef = useRef<number | undefined>(props.retryKey);
   const uri = typeof props.source === 'string' ? props.source : props.source?.uri;
   const fixingInfinityDurRef = useRef(false);
+  const infinityCheckedUriRef = useRef<string>('');
   const unmountedRef = useRef(false);
   const autoMutedByPolicyRef = useRef(false);
   const isBufferingRef = useRef(false);
@@ -571,12 +572,17 @@ export const Video = forwardRef<any, any>((props, ref) => {
   const loadStartedAtRef = useRef<number>(0);
   const lastTimeUpdatePosRef = useRef<number>(0);
   const lastTimeUpdateAtRef = useRef<number>(0);
+  const lastFreezeCaptureAtRef = useRef<number>(0);
+  const lastStatusEmitAtRef = useRef<number>(0);
+  const lastStatusEmittedStateRef = useRef<string>('');
+  const lastStallRecoveryAtRef = useRef<number>(0);
   const lastVideoIdRef = useRef<string>(String(props.videoId || ''));
   const lastKnownPosSecRef = useRef<number>(0);
   const pendingSeamlessSwitchRef = useRef<{
     targetSec: number;
     wasPlaying: boolean;
     videoId: string;
+    createdAt: number;
   } | null>(null);
   const codecWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isViewportVisibleRef = useRef(true);
@@ -613,13 +619,18 @@ export const Video = forwardRef<any, any>((props, ref) => {
     }
   };
 
-  const captureLastFrame = () => {
+  const captureLastFrame = (force = false) => {
     const el = videoElRef.current;
     const canvas = freezeCanvasRef.current;
     if (!el || !canvas || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
+    const now = Date.now();
+    if (!force && hasFrozenFrameRef.current && now - lastFreezeCaptureAtRef.current < 450) {
+      return;
+    }
+    lastFreezeCaptureAtRef.current = now;
     try {
       const rect = el.getBoundingClientRect();
-      const scaleFactor = getDevicePerfProfile().isLowEnd ? 0.5 : 1;
+      const scaleFactor = getDevicePerfProfile().isLowEnd ? 0.5 : 0.75;
       const targetW = Math.max(1, Math.round((rect.width || el.clientWidth || el.videoWidth) * scaleFactor));
       const targetH = Math.max(1, Math.round((rect.height || el.clientHeight || el.videoHeight) * scaleFactor));
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -697,9 +708,20 @@ export const Video = forwardRef<any, any>((props, ref) => {
     if (started && !hasStartedPlayingRef.current) {
       hasStartedPlayingRef.current = true;
     }
+    const isPlayingNow = !el.paused && !buffering && started;
+    const stateSig = `${isPlayingNow ? 1 : 0}|${buffering ? 1 : 0}|${el.muted ? 1 : 0}`;
+    const now = Date.now();
+    if (
+      stateSig === lastStatusEmittedStateRef.current &&
+      now - lastStatusEmitAtRef.current < 90
+    ) {
+      return;
+    }
+    lastStatusEmittedStateRef.current = stateSig;
+    lastStatusEmitAtRef.current = now;
     cb({
       isLoaded: true,
-      isPlaying: !el.paused && !buffering && started,
+      isPlaying: isPlayingNow,
       durationMillis: durMs,
       positionMillis: posMs,
       isLooping: el.loop,
@@ -1103,7 +1125,10 @@ export const Video = forwardRef<any, any>((props, ref) => {
 
     const resolveInfinityDurationIfNeeded = () => {
       if (fixingInfinityDurRef.current) return;
+      const curUri = latestUriRef.current || '';
+      if (!curUri || infinityCheckedUriRef.current === curUri) return;
       if (el.duration === Infinity && !hlsRef.current) {
+        infinityCheckedUriRef.current = curUri;
         if (canPlayNow() && el.readyState >= 2 && el.videoWidth > 0) {
           emitFirstFrameReady('infinity-precheck');
         }
@@ -1386,7 +1411,9 @@ export const Video = forwardRef<any, any>((props, ref) => {
         pendingNetworkResumeRef.current = true;
       }
       if (!el.paused && !el.ended && el.readyState < 3) {
-        captureLastFrame();
+        if (el.readyState < 2) {
+          captureLastFrame();
+        }
         emitStatusUpdate(true);
       }
     };
@@ -1401,7 +1428,9 @@ export const Video = forwardRef<any, any>((props, ref) => {
         pendingNetworkResumeRef.current = true;
       }
       if (!el.paused && !el.ended) {
-        captureLastFrame();
+        if (el.readyState < 2) {
+          captureLastFrame();
+        }
         emitStatusUpdate(true);
       }
     };
@@ -1560,6 +1589,7 @@ export const Video = forwardRef<any, any>((props, ref) => {
             targetSec: resumeSec,
             wasPlaying: Boolean(latestPropsRef.current.shouldPlay),
             videoId: curVid,
+            createdAt: Date.now(),
           };
         }
         if (el.error || el.networkState === 3 || (isHlsStreamUrl(curUri) && !hlsRef.current)) {
@@ -1734,6 +1764,7 @@ export const Video = forwardRef<any, any>((props, ref) => {
               targetSec: storedPosSec,
               wasPlaying: Boolean(latestPropsRef.current.shouldPlay),
               videoId: curVideoId,
+              createdAt: Date.now(),
             }
           : null;
     }
@@ -1770,10 +1801,11 @@ export const Video = forwardRef<any, any>((props, ref) => {
           targetSec: resumeTargetSec,
           wasPlaying: !el.paused || Boolean(latestPropsRef.current.shouldPlay),
           videoId: curVideoId,
+          createdAt: Date.now(),
         };
       }
       if (el.readyState >= 2 && el.videoWidth > 0) {
-        captureLastFrame();
+        captureLastFrame(true);
       }
       attachMediaUriToElement(el, uri);
       if (canPlayNow()) {
@@ -1790,7 +1822,7 @@ export const Video = forwardRef<any, any>((props, ref) => {
 
     return () => {
       if (!unmountedRef.current && latestPropsRef.current.shouldPlay !== false) {
-        captureLastFrame();
+        captureLastFrame(true);
       }
     };
   }, [uri]);
@@ -1815,9 +1847,10 @@ export const Video = forwardRef<any, any>((props, ref) => {
         targetSec: resumeSec,
         wasPlaying: Boolean(latestPropsRef.current.shouldPlay),
         videoId: curVid,
+        createdAt: Date.now(),
       };
     }
-    captureLastFrame();
+    captureLastFrame(true);
     firstFrameEmittedRef.current = false;
     hasStartedPlayingRef.current = false;
     try {
@@ -2089,23 +2122,49 @@ export const Video = forwardRef<any, any>((props, ref) => {
 
   useEffect(() => {
     if (!props.shouldPlay) return;
+    const pollMs = getDevicePerfProfile().isLowEnd ? 180 : 120;
     const interval = setInterval(() => {
       const el = videoElRef.current;
       const cb = latestPropsRef.current.onPlaybackStatusUpdate;
-      if (!el || el.paused || fixingInfinityDurRef.current) return;
+      if (!el || fixingInfinityDurRef.current) return;
+      const now = Date.now();
+      if (pendingSeamlessSwitchRef.current && now - pendingSeamlessSwitchRef.current.createdAt > 3000) {
+        pendingSeamlessSwitchRef.current = null;
+      }
+      if (el.paused) return;
       const durMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : 0;
       const posSec = Number.isFinite(el.currentTime) ? el.currentTime : 0;
       const posMs = posSec * 1000;
       if (posSec > 0.05 && !pendingSeamlessSwitchRef.current) {
         lastKnownPosSecRef.current = posSec;
       }
+      const bufferedAheadSec = computeBufferedAheadSec(el);
+      const timeStalledMs = now - lastTimeUpdateAtRef.current;
+      // Only treat as buffering if decoder actually lacks buffered data (prevents spinner flashes on brief CPU hangs)
       const stalledMidPlay =
         !el.paused &&
         !el.ended &&
         (el.readyState < 2 ||
-          (el.readyState < 3 && Date.now() - lastTimeUpdateAtRef.current > 900));
+          (el.readyState < 3 && bufferedAheadSec < 0.4 && timeStalledMs > 1000));
       const buffering = isBufferingRef.current || stalledMidPlay;
-      const bufferedAheadSec = computeBufferedAheadSec(el);
+
+      // Auto-recover hung hardware decoder after a phone freeze without flashing black
+      if (
+        !el.ended &&
+        canPlayNow() &&
+        bufferedAheadSec > 0.4 &&
+        timeStalledMs > 1800 &&
+        now - lastStallRecoveryAtRef.current > 3000
+      ) {
+        lastStallRecoveryAtRef.current = now;
+        try {
+          if (el.readyState >= 2) {
+            el.currentTime = Math.max(0, posSec + 0.03);
+          }
+          void el.play().catch(() => {});
+        } catch {}
+      }
+
       if (latestPropsRef.current.videoId) {
         updatePlaybackBufferHealth(
           String(latestPropsRef.current.videoId),
@@ -2123,9 +2182,16 @@ export const Video = forwardRef<any, any>((props, ref) => {
       if (started && !hasStartedPlayingRef.current) {
         hasStartedPlayingRef.current = true;
       }
+      const isPlayingNow = !el.paused && !buffering && started;
+      const stateSig = `${isPlayingNow ? 1 : 0}|${buffering ? 1 : 0}|${el.muted ? 1 : 0}`;
+      if (stateSig === lastStatusEmittedStateRef.current && now - lastStatusEmitAtRef.current < pollMs - 10) {
+        return;
+      }
+      lastStatusEmittedStateRef.current = stateSig;
+      lastStatusEmitAtRef.current = now;
       cb({
         isLoaded: true,
-        isPlaying: !el.paused && !buffering && started,
+        isPlaying: isPlayingNow,
         durationMillis: durMs,
         positionMillis: posMs,
         isLooping: el.loop,
@@ -2133,7 +2199,7 @@ export const Video = forwardRef<any, any>((props, ref) => {
         isBuffering: buffering,
         bufferedAheadSec,
       });
-    }, 120);
+    }, pollMs);
     return () => clearInterval(interval);
   }, [props.shouldPlay, uri]);
 

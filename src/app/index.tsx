@@ -13469,6 +13469,10 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
       saveFeedbackTimerRef.current = null;
     }
     const seq = ++saveFeedbackSeqRef.current;
+    if (mode === 'removed') {
+      setSaveFeedbackToast(null);
+      return;
+    }
     const rawThumb = String(
       item?.thumbUrl ||
         item?.thumbnailUrl ||
@@ -13481,13 +13485,13 @@ const [profileTabIndex, setProfileTabIndex] = useState(0);
     ).trim();
     const isVideoAsset = /\.(mp4|mov|webm|m3u8)(\?|$)/i.test(rawThumb);
     const thumbUrl = rawThumb && !isVideoAsset ? rawThumb : undefined;
-    setSaveFeedbackToast({ id: seq, mode, thumbUrl });
+    setSaveFeedbackToast({ id: seq, mode: 'saved', thumbUrl });
     saveFeedbackTimerRef.current = setTimeout(() => {
       if (saveFeedbackSeqRef.current === seq) {
         setSaveFeedbackToast(null);
       }
       saveFeedbackTimerRef.current = null;
-    }, mode === 'saved' ? 2550 : 1650);
+    }, 2550);
   }, []);
   const bigHeartScale = useRef(new Animated.Value(0)).current;
   const bigHeartOpacity = useRef(new Animated.Value(0)).current;
@@ -47782,7 +47786,7 @@ setShowCamera(true);
           </View>
         )}
 
-        {!recordingFlowStep && !showCamera && !soundFullScreenVideo && (
+        {!recordingFlowStep && !showCamera && !soundFullScreenVideo && !isNativeFeedVisibleNow && (
           <InstagramSaveFeedbackOverlay
             feedback={saveFeedbackToast}
             bottomOffset={98 + insets.bottom}

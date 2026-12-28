@@ -196,10 +196,11 @@ public class ReelsNativeAdPlugin extends Plugin {
     private FrameLayout nativeSaveToastThumbBox;
     private ImageView nativeSaveToastThumb;
     private TextView nativeSaveToastText;
-    private TextView nativeSaveToastAction;
+    private ReelsFeedModels.SocialIconView nativeSaveToastAction;
     private boolean nativeSaveToastRequested = false;
     private String nativeSaveToastMode = "saved";
     private String nativeSaveToastThumbUrl = "";
+    private String nativeSaveToastLastShownKey = "";
     private int nativeSaveToastBottomDp = 98;
     private LinearLayout nativeTopToastView;
     private TextView nativeTopToastText;
@@ -3434,15 +3435,15 @@ public class ReelsNativeAdPlugin extends Plugin {
         if (webView == null || !(webView.getParent() instanceof ViewGroup)) return;
         ViewGroup parent = (ViewGroup) webView.getParent();
         boolean feedShowing = nativeFeedVisible && !nativeFeedBehindWebView && viewportClipContainer != null && viewportClipContainer.getVisibility() == View.VISIBLE;
-        boolean shouldShow = feedShowing && nativeSaveToastRequested;
+        boolean shouldShow = feedShowing && nativeSaveToastRequested && !"removed".equals(nativeSaveToastMode);
 
         if (!shouldShow) {
-            if (nativeSaveToastView != null) {
+            nativeSaveToastLastShownKey = "";
+            if (nativeSaveToastView != null && nativeSaveToastView.getVisibility() == View.VISIBLE) {
                 nativeSaveToastView.animate().cancel();
                 nativeSaveToastView.animate()
                     .alpha(0f)
-                    .translationY(dp(10))
-                    .setDuration(160)
+                    .setDuration(150)
                     .withEndAction(() -> {
                         if (nativeSaveToastView != null && (!nativeFeedVisible || !nativeSaveToastRequested)) {
                             nativeSaveToastView.setVisibility(View.GONE);
@@ -3464,7 +3465,7 @@ public class ReelsNativeAdPlugin extends Plugin {
             nativeSaveToastThumbBox = new FrameLayout(getActivity());
             GradientDrawable thumbBg = new GradientDrawable();
             thumbBg.setColor(Color.parseColor("#2A2A2E"));
-            thumbBg.setCornerRadius(dp(6));
+            thumbBg.setCornerRadius(dp(5));
             nativeSaveToastThumbBox.setBackground(thumbBg);
             nativeSaveToastThumbBox.setClipToOutline(true);
             nativeSaveToastThumb = new ImageView(getActivity());
@@ -3472,27 +3473,23 @@ public class ReelsNativeAdPlugin extends Plugin {
             nativeSaveToastThumbBox.addView(nativeSaveToastThumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             ));
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-            tLp.rightMargin = dp(11);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+            tLp.rightMargin = dp(9);
             nativeSaveToastView.addView(nativeSaveToastThumbBox, tLp);
 
             nativeSaveToastText = new TextView(getActivity());
             nativeSaveToastText.setTextColor(Color.WHITE);
-            nativeSaveToastText.setTextSize(13.5f);
+            nativeSaveToastText.setTextSize(12f);
             nativeSaveToastText.setTypeface(Typeface.DEFAULT_BOLD);
             LinearLayout.LayoutParams txtLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             );
             nativeSaveToastView.addView(nativeSaveToastText, txtLp);
 
-            nativeSaveToastAction = new TextView(getActivity());
-            nativeSaveToastAction.setText("Create Collection");
-            nativeSaveToastAction.setTextColor(Color.parseColor("#708DFF"));
-            nativeSaveToastAction.setTextSize(13.5f);
-            nativeSaveToastAction.setTypeface(Typeface.DEFAULT_BOLD);
-            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            nativeSaveToastAction = new ReelsFeedModels.SocialIconView(
+                getActivity(), ReelsFeedModels.SocialIconView.TYPE_BOOKMARK, true
             );
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(dp(16), dp(16));
             aLp.leftMargin = dp(10);
             nativeSaveToastView.addView(nativeSaveToastAction, aLp);
 
@@ -3507,14 +3504,19 @@ public class ReelsNativeAdPlugin extends Plugin {
         }
 
         boolean isRemoved = "removed".equals(nativeSaveToastMode);
+        String currentShownKey = nativeSaveToastMode + "::" + nativeSaveToastThumbUrl;
+        boolean alreadyShowingSame = nativeSaveToastView.getVisibility() == View.VISIBLE
+            && currentShownKey.equals(nativeSaveToastLastShownKey);
+        nativeSaveToastLastShownKey = currentShownKey;
+
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(isRemoved ? Color.argb(230, 28, 28, 32) : Color.argb(242, 26, 26, 29));
-        bg.setCornerRadius(dp(isRemoved ? 10 : 12));
-        bg.setStroke(dp(1), Color.argb(28, 255, 255, 255));
+        bg.setColor(Color.parseColor("#1A1A1F"));
+        bg.setCornerRadius(dp(isRemoved ? 9 : 10));
+        bg.setStroke(dp(1), Color.argb(30, 255, 255, 255));
         nativeSaveToastView.setBackground(bg);
 
         if (isRemoved) {
-            nativeSaveToastView.setPadding(dp(18), dp(11), dp(18), dp(11));
+            nativeSaveToastView.setPadding(dp(14), dp(8), dp(14), dp(8));
             if (nativeSaveToastThumbBox != null) nativeSaveToastThumbBox.setVisibility(View.GONE);
             if (nativeSaveToastAction != null) nativeSaveToastAction.setVisibility(View.GONE);
             if (nativeSaveToastText != null) {
@@ -3522,10 +3524,11 @@ public class ReelsNativeAdPlugin extends Plugin {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
                 nativeSaveToastText.setLayoutParams(txtLp);
+                nativeSaveToastText.setTextSize(12.5f);
                 nativeSaveToastText.setText("Removed from saved");
             }
         } else {
-            nativeSaveToastView.setPadding(dp(12), dp(9), dp(14), dp(9));
+            nativeSaveToastView.setPadding(dp(10), dp(6), dp(12), dp(6));
             if (nativeSaveToastThumbBox != null) {
                 nativeSaveToastThumbBox.setVisibility(View.VISIBLE);
                 if (nativeSaveToastThumb != null) {
@@ -3546,6 +3549,7 @@ public class ReelsNativeAdPlugin extends Plugin {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 );
                 nativeSaveToastText.setLayoutParams(txtLp);
+                nativeSaveToastText.setTextSize(12f);
                 nativeSaveToastText.setText("Saved to All Posts");
             }
         }
@@ -3557,13 +3561,13 @@ public class ReelsNativeAdPlugin extends Plugin {
             flp.width = isRemoved ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
             flp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             flp.gravity = isRemoved ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            flp.setMargins(dp(isRemoved ? 24 : 12), 0, dp(isRemoved ? 24 : 12), isRemoved ? 0 : bottomMargin);
+            flp.setMargins(dp(isRemoved ? 24 : 14), 0, dp(isRemoved ? 24 : 14), isRemoved ? 0 : bottomMargin);
             nativeSaveToastView.setLayoutParams(flp);
         } else if (rawLp instanceof ViewGroup.MarginLayoutParams) {
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawLp;
             mlp.width = isRemoved ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
             mlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-            mlp.setMargins(dp(isRemoved ? 24 : 12), 0, dp(isRemoved ? 24 : 12), isRemoved ? 0 : bottomMargin);
+            mlp.setMargins(dp(isRemoved ? 24 : 14), 0, dp(isRemoved ? 24 : 14), isRemoved ? 0 : bottomMargin);
             try {
                 java.lang.reflect.Field gravField = rawLp.getClass().getField("gravity");
                 gravField.setInt(rawLp, isRemoved ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
@@ -3572,17 +3576,14 @@ public class ReelsNativeAdPlugin extends Plugin {
         }
         nativeSaveToastView.setVisibility(View.VISIBLE);
         nativeSaveToastView.bringToFront();
-        nativeSaveToastView.animate().cancel();
-        if (isRemoved) {
-            nativeSaveToastView.setTranslationY(0f);
-            nativeSaveToastView.setScaleX(0.94f);
-            nativeSaveToastView.setScaleY(0.94f);
-            nativeSaveToastView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start();
+        nativeSaveToastView.setTranslationY(0f);
+        nativeSaveToastView.setScaleX(1f);
+        nativeSaveToastView.setScaleY(1f);
+        if (!alreadyShowingSame) {
+            nativeSaveToastView.animate().cancel();
+            nativeSaveToastView.animate().alpha(1f).setDuration(140).start();
         } else {
-            nativeSaveToastView.setScaleX(1f);
-            nativeSaveToastView.setScaleY(1f);
-            nativeSaveToastView.setTranslationY(dp(12));
-            nativeSaveToastView.animate().alpha(1f).translationY(0f).setDuration(180).start();
+            nativeSaveToastView.setAlpha(1f);
         }
     }
 

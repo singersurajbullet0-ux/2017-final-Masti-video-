@@ -201,76 +201,45 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
   bottomOffset = 98,
 }) => {
   const opacityAnim = useRef(new Animated.Value(0)).current;
-  const translateYAnim = useRef(new Animated.Value(12)).current;
-  const scaleAnim = useRef(new Animated.Value(0.94)).current;
+  const activeFeedbackIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!feedback) {
+      activeFeedbackIdRef.current = null;
+      opacityAnim.stopAnimation();
       opacityAnim.setValue(0);
       return;
     }
-    opacityAnim.stopAnimation();
-    translateYAnim.stopAnimation();
-    scaleAnim.stopAnimation();
 
     let fadeOutTimer: ReturnType<typeof setTimeout> | null = null;
-    if (feedback.mode === 'saved') {
-      opacityAnim.setValue(0);
-      translateYAnim.setValue(14);
-      Animated.parallel([
-        Animated.timing(opacityAnim, {
-          toValue: 1,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(translateYAnim, {
-          toValue: 0,
-          duration: 190,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]).start();
-      fadeOutTimer = setTimeout(() => {
-        Animated.timing(opacityAnim, {
-          toValue: 0,
-          duration: 240,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }).start();
-      }, 2250);
-    } else {
-      opacityAnim.setValue(0);
-      scaleAnim.setValue(0.94);
-      Animated.parallel([
-        Animated.timing(opacityAnim, {
-          toValue: 1,
-          duration: 150,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(scaleAnim, {
-          toValue: 1,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]).start();
-      fadeOutTimer = setTimeout(() => {
-        Animated.timing(opacityAnim, {
-          toValue: 0,
-          duration: 220,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }).start();
-      }, 1400);
+    const isNewToast = activeFeedbackIdRef.current !== feedback.id;
+    activeFeedbackIdRef.current = feedback.id;
+
+    if (isNewToast) {
+      opacityAnim.stopAnimation();
+      Animated.timing(opacityAnim, {
+        toValue: 1,
+        duration: 140,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }).start();
     }
+
+    fadeOutTimer = setTimeout(() => {
+      Animated.timing(opacityAnim, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      }).start();
+    }, feedback.mode === 'saved' ? 2100 : 1300);
+
     return () => {
       if (fadeOutTimer) clearTimeout(fadeOutTimer);
     };
-  }, [feedback, opacityAnim, translateYAnim, scaleAnim]);
+  }, [feedback, opacityAnim]);
 
-  if (!feedback) return null;
+  if (!feedback || feedback.mode !== 'saved') return null;
 
   if (feedback.mode === 'saved') {
     return (
@@ -281,7 +250,6 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
           {
             bottom: bottomOffset,
             opacity: opacityAnim,
-            transform: [{ translateY: translateYAnim }],
           },
         ]}
       >
@@ -294,15 +262,13 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
                 resizeMode="cover"
               />
             ) : (
-              <Ionicons name="bookmark" size={16} color="#FFFFFF" />
+              <Ionicons name="bookmark" size={13} color="#FFFFFF" />
             )}
           </View>
           <Text style={saveToastStyles.savedText} numberOfLines={1}>
             Saved to All Posts
           </Text>
-          <Text style={saveToastStyles.createCollectionText} numberOfLines={1}>
-            Create Collection
-          </Text>
+          <Ionicons name="bookmark" size={16} color="#FFFFFF" />
         </View>
       </Animated.View>
     );
@@ -315,7 +281,6 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
         saveToastStyles.removedWrap,
         {
           opacity: opacityAnim,
-          transform: [{ scale: scaleAnim }],
         },
       ]}
     >
@@ -329,53 +294,47 @@ export const InstagramSaveFeedbackOverlay: React.FC<InstagramSaveFeedbackOverlay
 const saveToastStyles = StyleSheet.create({
   savedBarWrap: {
     position: 'absolute',
-    left: 12,
-    right: 12,
+    left: 14,
+    right: 14,
     zIndex: 80,
     alignItems: 'center',
   },
   savedBar: {
     width: '100%',
-    maxWidth: 440,
+    maxWidth: 400,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(26, 26, 29, 0.94)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    backgroundColor: '#1A1A1F',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.10)',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.38,
-    shadowRadius: 12,
-    elevation: 10,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+    elevation: 8,
   },
   thumbBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 5,
     backgroundColor: '#2A2A2E',
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 11,
+    marginRight: 9,
   },
   thumbImg: {
-    width: 32,
-    height: 32,
+    width: 24,
+    height: 24,
   },
   savedText: {
     flex: 1,
     color: '#FFFFFF',
-    fontSize: 13.5,
+    fontSize: 12,
     fontWeight: '600',
-  },
-  createCollectionText: {
-    color: '#708DFF',
-    fontSize: 13.5,
-    fontWeight: '700',
-    marginLeft: 10,
   },
   removedWrap: {
     position: 'absolute',
@@ -386,21 +345,21 @@ const saveToastStyles = StyleSheet.create({
     alignItems: 'center',
   },
   removedPill: {
-    backgroundColor: 'rgba(28, 28, 32, 0.9)',
-    borderRadius: 10,
-    paddingHorizontal: 18,
-    paddingVertical: 11,
+    backgroundColor: '#1A1A1F',
+    borderRadius: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.10)',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
+    shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.35,
-    shadowRadius: 10,
+    shadowRadius: 8,
     elevation: 8,
   },
   removedText: {
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 12.5,
     fontWeight: '600',
   },
 });

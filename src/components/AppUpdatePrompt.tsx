@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom';
 import { AppState, Platform } from 'react-native';
 import {
   applyAvailableAppUpdateNow,
+  cancelAppUpdateDownload,
   checkForAppUpdates,
   getAppUpdateState,
+  openAppUpdateInBrowserFallback,
   subscribeAppUpdateState,
   type AppUpdateState,
 } from '../lib/appUpdater';
@@ -43,8 +45,12 @@ export const AppUpdatePrompt: React.FC = () => {
     };
   }, []);
 
+  const isDownloading = state.status === 'downloading_apk';
+  const isInstalling = state.status === 'installing_apk' || state.status === 'ready_to_install';
+  const needsPermission = state.status === 'needs_install_permission';
   const hasAvailableUpdate =
-    state.status === 'apk_available' && Boolean(state.latestVersion && state.apkUrl);
+    Boolean(state.latestVersion && state.apkUrl) &&
+    (state.status === 'apk_available' || isDownloading || isInstalling || needsPermission);
 
   useEffect(() => {
     setWebModalBlockingNativeFeed('app_update_prompt', hasAvailableUpdate);
@@ -87,6 +93,28 @@ export const AppUpdatePrompt: React.FC = () => {
 
   const latestVersionLabel = state.latestVersion ? `v${state.latestVersion}` : '';
   const installedVersionLabel = state.runningVersion ? `v${state.runningVersion}` : '';
+
+  const formatMb = (bytes?: number) => {
+    if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+  const pct = Math.max(0, Math.min(100, Math.round(state.progress || 0)));
+  const downloadedLabel = formatMb(state.downloadedBytes);
+  const totalLabel = formatMb(state.totalBytes);
+  const sizeLabel =
+    downloadedLabel && totalLabel
+      ? `${downloadedLabel} / ${totalLabel}`
+      : downloadedLabel || '';
+
+  const buttonLabel = isDownloading
+    ? `Downloading... ${pct}%`
+    : needsPermission
+      ? 'Allow Permission & Install'
+      : isInstalling
+        ? 'Install Now'
+        : state.error
+          ? 'Retry Download'
+          : 'Update Now';
 
   const dialogNode = (
     <div
@@ -150,7 +178,11 @@ export const AppUpdatePrompt: React.FC = () => {
         </div>
 
         <div style={{ fontSize: 21, fontWeight: 800, color: '#ffffff', letterSpacing: -0.3 }}>
-          Update available
+          {isDownloading
+            ? 'Downloading update'
+            : isInstalling || needsPermission
+              ? 'Update ready'
+              : 'Update available'}
         </div>
 
         <div
@@ -196,29 +228,143 @@ export const AppUpdatePrompt: React.FC = () => {
             {state.releaseNotes ? 'Release Notes' : 'Update Info'}
           </div>
           <div style={{ fontSize: 13.5, color: '#e4e4e7', marginTop: 5, lineHeight: '19px' }}>
-            {state.releaseNotes ||
-              'Masti Video ka naya version available hai. Latest features aur improvements ke liye app update karein.'}
+            {needsPermission
+              ? 'Download complete ho gaya! Install karne ke liye "Allow from this source" permission ON karein.'
+              : isInstalling
+                ? 'Download complete ho gaya hai. Install screen khul rahi hai — agar na khule to niche Install Now dabayein.'
+                : state.releaseNotes ||
+                  'Masti Video ka naya version available hai. Latest features aur improvements ke liye app update karein.'}
           </div>
         </div>
 
-        <div style={{ width: '100%', marginTop: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {isDownloading || isInstalling || needsPermission ? (
+          <div style={{ width: '100%', marginTop: 16 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 12.5,
+                fontWeight: 700,
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ color: '#e4e4e7' }}>
+                {isDownloading ? 'Downloading APK...' : 'Download complete'}
+              </span>
+              <span style={{ color: '#FE2C55' }}>{isDownloading ? `${pct}%` : '100%'}</span>
+            </div>
+            <div
+              style={{
+                width: '100%',
+                height: 8,
+                borderRadius: 999,
+                backgroundColor: '#27272f',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${isDownloading ? pct : 100}%`,
+                  height: '100%',
+                  borderRadius: 999,
+                  background: 'linear-gradient(90deg, #FE2C55 0%, #FF5C7C 100%)',
+                  transition: 'width 180ms ease-out',
+                }}
+              />
+            </div>
+            {sizeLabel ? (
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 12,
+                  color: '#a1a1aa',
+                  textAlign: 'right',
+                }}
+              >
+                {sizeLabel}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {state.error ? (
+          <div
+            style={{
+              width: '100%',
+              marginTop: 12,
+              padding: '9px 12px',
+              borderRadius: 10,
+              backgroundColor: 'rgba(254, 44, 85, 0.14)',
+              border: '1px solid rgba(254, 44, 85, 0.35)',
+              color: '#ff90a6',
+              fontSize: 12.5,
+              lineHeight: '17px',
+              textAlign: 'left',
+            }}
+          >
+            {state.error}
+          </div>
+        ) : null}
+
+        <div style={{ width: '100%', marginTop: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <button
             type="button"
+            disabled={isDownloading}
             onClick={() => void applyAvailableAppUpdateNow()}
             style={{
               width: '100%',
               height: 48,
               borderRadius: 12,
               border: 'none',
-              backgroundColor: '#FE2C55',
+              backgroundColor: isDownloading ? '#2f2f38' : '#FE2C55',
               color: '#ffffff',
               fontSize: 15,
               fontWeight: 700,
-              cursor: 'pointer',
+              cursor: isDownloading ? 'default' : 'pointer',
+              opacity: isDownloading ? 0.9 : 1,
             }}
           >
-            Update Now
+            {buttonLabel}
           </button>
+
+          {isDownloading ? (
+            <button
+              type="button"
+              onClick={() => cancelAppUpdateDownload()}
+              style={{
+                width: '100%',
+                height: 36,
+                borderRadius: 10,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: '#a1a1aa',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Cancel
+            </button>
+          ) : state.error ? (
+            <button
+              type="button"
+              onClick={() => void openAppUpdateInBrowserFallback()}
+              style={{
+                width: '100%',
+                height: 36,
+                borderRadius: 10,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: '#a1a1aa',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Browser me download karein
+            </button>
+          ) : null}
         </div>
       </div>
     </div>

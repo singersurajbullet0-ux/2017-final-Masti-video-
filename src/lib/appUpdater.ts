@@ -27,6 +27,7 @@ export type AppUpdateStatus =
   | 'downloading_ota'
   | 'downloading_apk'
   | 'installing_apk'
+  | 'ready_to_install'
   | 'needs_install_permission'
   | 'web_update_ready'
   | 'error';
@@ -38,6 +39,8 @@ export interface AppUpdateState {
   latestVersion?: string;
   latestVersionCode?: number;
   progress: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
   releaseNotes?: string;
   apkUrl?: string;
   mandatory?: boolean;
@@ -458,6 +461,71 @@ if (typeof window !== 'undefined') {
   window.addEventListener('masti-app-version-ready', () => {
     setUpdateState({});
   });
+  (window as any).__onNativeApkDownloadProgress = (payload: {
+    status?: string;
+    progress?: number;
+    error?: string;
+    downloadedBytes?: number;
+    totalBytes?: number;
+  }) => {
+    if (!payload || typeof payload !== 'object') return;
+    const rawStatus = String(payload.status || '').trim();
+    const rawPct = Number(payload.progress);
+    const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
+    const downloadedBytes = Number(payload.downloadedBytes) || 0;
+    const totalBytes = Number(payload.totalBytes) || 0;
+    const errorMsg = typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : undefined;
+
+    if (rawStatus === 'downloading') {
+      setUpdateState({
+        status: 'downloading_apk',
+        progress: pct,
+        downloadedBytes,
+        totalBytes,
+        error: undefined,
+      });
+    } else if (rawStatus === 'needs_install_permission') {
+      setUpdateState({
+        status: 'needs_install_permission',
+        progress: 100,
+        downloadedBytes: downloadedBytes || currentState.downloadedBytes,
+        totalBytes: totalBytes || currentState.totalBytes,
+        error: undefined,
+      });
+    } else if (rawStatus === 'installing') {
+      setUpdateState({
+        status: 'installing_apk',
+        progress: 100,
+        downloadedBytes: downloadedBytes || currentState.downloadedBytes,
+        totalBytes: totalBytes || currentState.totalBytes,
+        error: undefined,
+      });
+    } else if (rawStatus === 'ready_to_install') {
+      setUpdateState({
+        status: 'ready_to_install',
+        progress: 100,
+        downloadedBytes: downloadedBytes || currentState.downloadedBytes,
+        totalBytes: totalBytes || currentState.totalBytes,
+        error: undefined,
+      });
+    } else if (rawStatus === 'cancelled') {
+      setUpdateState({
+        status: currentState.apkUrl ? 'apk_available' : 'idle',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: undefined,
+      });
+    } else if (rawStatus === 'error') {
+      setUpdateState({
+        status: currentState.apkUrl ? 'apk_available' : 'error',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: errorMsg || 'APK download fail ho gaya. Dobara try karein.',
+      });
+    }
+  };
   void resolveNativeAppUpdateInfo().then((info) => {
     if (info) setUpdateState({});
   });
@@ -471,6 +539,17 @@ export const checkForAppUpdates = async (options?: {
   force?: boolean;
 }): Promise<AppUpdateState> => {
   const manual = Boolean(options?.manual);
+
+  // Never interrupt an active in-app APK download/install modal when app resumes
+  if (
+    !manual &&
+    (currentState.status === 'downloading_apk' ||
+      currentState.status === 'installing_apk' ||
+      currentState.status === 'ready_to_install' ||
+      currentState.status === 'needs_install_permission')
+  ) {
+    return currentState;
+  }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     setUpdateState({
@@ -561,9 +640,9 @@ export const checkForAppUpdates = async (options?: {
 };
 
 /**
- * Opens the verified downloadUrl in the system browser so the user downloads
- * the APK and installs it with Android's normal permission and confirmation flow.
- * Never performs silent installation.
+ * Starts downloading the verified APK inside the app with live percentage progress
+ * and launches Android's system Package Installer when finished (never silently installs).
+ * Falls back to browser download on web or older APK shells without the native downloader.
  */
 export const applyAvailableAppUpdateNow = async (): Promise<boolean> => {
   const safeUrl = resolveSafeDownloadUrl(currentState.apkUrl);
@@ -572,9 +651,42 @@ export const applyAvailableAppUpdateNow = async (): Promise<boolean> => {
   const bridge = getAndroidBridge();
   const isNative = isNativeAndroidPlatform();
 
-  if (isNative && bridge && typeof bridge.openExternalUrl === 'function') {
-    const opened = Boolean(bridge.openExternalUrl(safeUrl));
-    if (opened) return true;
+  if (isNative && bridge) {
+    if (
+      currentState.status === 'needs_install_permission' &&
+      typeof bridge.openInstallPermissionSettings === 'function'
+    ) {
+      return Boolean(bridge.openInstallPermissionSettings());
+    }
+    if (
+      (currentState.status === 'ready_to_install' || currentState.status === 'installing_apk') &&
+      typeof bridge.installPendingDownloadedApk === 'function'
+    ) {
+      const launched = Boolean(bridge.installPendingDownloadedApk());
+      if (launched) return true;
+    }
+    if (typeof bridge.downloadAndInstallApk === 'function') {
+      setUpdateState({
+        status: 'downloading_apk',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: undefined,
+      });
+      const started = Boolean(
+        bridge.downloadAndInstallApk(safeUrl, currentState.latestVersion || ''),
+      );
+      if (started) return true;
+      setUpdateState({
+        status: 'apk_available',
+        progress: 0,
+        error: 'Download start nahi ho saka. Dobara try karein.',
+      });
+      return false;
+    }
+    if (typeof bridge.openExternalUrl === 'function') {
+      return Boolean(bridge.openExternalUrl(safeUrl));
+    }
   }
 
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -588,5 +700,41 @@ export const applyAvailableAppUpdateNow = async (): Promise<boolean> => {
     return true;
   }
 
+  return false;
+};
+
+export const cancelAppUpdateDownload = (): void => {
+  const bridge = getAndroidBridge();
+  if (bridge && typeof bridge.cancelApkDownload === 'function') {
+    try {
+      bridge.cancelApkDownload();
+    } catch {}
+  }
+  setUpdateState({
+    status: currentState.apkUrl ? 'apk_available' : 'idle',
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    error: undefined,
+  });
+};
+
+export const openAppUpdateInBrowserFallback = (): boolean => {
+  const safeUrl = resolveSafeDownloadUrl(currentState.apkUrl);
+  if (!safeUrl) return false;
+  const bridge = getAndroidBridge();
+  if (isNativeAndroidPlatform() && bridge && typeof bridge.openExternalUrl === 'function') {
+    return Boolean(bridge.openExternalUrl(safeUrl));
+  }
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const a = document.createElement('a');
+    a.href = safeUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return true;
+  }
   return false;
 };

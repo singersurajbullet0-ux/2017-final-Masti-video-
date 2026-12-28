@@ -178,6 +178,9 @@ export const clearMastiAuthStorage = () => {
     localStorage.removeItem(MB_TOKEN_STORAGE_KEY);
     localStorage.removeItem(MB_USER_STORAGE_KEY);
     localStorage.removeItem(MB_API_KEY_STORAGE_KEY);
+    localStorage.removeItem('@masti_permanent_user_bio_v1');
+    localStorage.removeItem('@masti_master_admin_permanent_profile_v3');
+    localStorage.removeItem('@masti_master_admin_permanent_profile_v1');
   } catch {}
 };
 
@@ -595,6 +598,8 @@ export const mastiEndpoints = {
     userSync: '/api/v1/social/user/sync',
     syncedProfile: (emailOrId: string) =>
       `/api/v1/social/user/${encodeURIComponent(emailOrId)}/synced-profile`,
+    userBio: (userIdOrEmail: string) =>
+      `/api/v1/social/user/${encodeURIComponent(userIdOrEmail)}/bio`,
     creatorProfile: (creatorId: string) =>
       `/api/v1/social/user/${encodeURIComponent(creatorId)}`,
     creatorFiles: (identifier: string) =>

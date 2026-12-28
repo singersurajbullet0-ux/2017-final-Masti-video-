@@ -741,19 +741,15 @@ export const readMasterAdminPermanentProfile = (): Record<string, any> => {
   );
   const dp = hasCustomDp ? storedDp : MASTER_CREATOR_ADMIN_DEFAULT_DP;
   const socialLinks = {
-    website: String(stored.socialLinks?.website || ''),
+    website: String(stored.website ?? stored.socialLinks?.website ?? ''),
     youtube: String(stored.youtube ?? stored.socialLinks?.youtube ?? ''),
     facebook: String(stored.facebook ?? stored.socialLinks?.facebook ?? ''),
-    whatsapp: String(stored.socialLinks?.whatsapp || ''),
+    twitter: String(stored.twitter ?? stored.socialLinks?.twitter ?? ''),
+    whatsapp: String(stored.whatsapp ?? stored.socialLinks?.whatsapp ?? ''),
     instagram: String(stored.instagram ?? stored.socialLinks?.instagram ?? ''),
+    telegram: String(stored.telegram ?? stored.socialLinks?.telegram ?? ''),
   };
-  const rawStoredBio = typeof stored.bio === 'string' ? stored.bio.trim() : '';
-  const bio =
-    stored.hasCustomBio === true
-      ? rawStoredBio
-      : (!rawStoredBio || rawStoredBio === 'Masti Video Creator & Content Publisher')
-        ? MASTER_CREATOR_ADMIN_BIO
-        : rawStoredBio;
+  const bio = typeof stored.bio === 'string' ? stored.bio.trim() : '';
 
   return {
     ...stored,
@@ -836,16 +832,16 @@ export const saveMasterAdminPermanentProfile = (patch: Record<string, any> = {})
   const hasIncomingBio = typeof patch.bio === 'string';
   const nextHasCustomBio = Boolean(patch.hasCustomBio === true || (patch.hasCustomBio !== false && current.hasCustomBio === true));
   const nextBio = hasIncomingBio
-    ? (patch.hasCustomBio === true || nextHasCustomBio
-        ? patch.bio.trim()
-        : (patch.bio.trim() || current.bio || MASTER_CREATOR_ADMIN_BIO))
-    : (current.hasCustomBio === true ? String(current.bio ?? '').trim() : (current.bio || MASTER_CREATOR_ADMIN_BIO));
+    ? patch.bio.trim()
+    : (typeof current.bio === 'string' ? current.bio.trim() : '');
   const incomingSocial = patch.socialLinks && typeof patch.socialLinks === 'object' ? patch.socialLinks : {};
   const nextYoutube = String(patch.youtube ?? incomingSocial.youtube ?? current.youtube ?? '').trim();
   const nextInstagram = String(patch.instagram ?? incomingSocial.instagram ?? current.instagram ?? '').trim();
   const nextFacebook = String(patch.facebook ?? incomingSocial.facebook ?? current.facebook ?? '').trim();
-  const nextWhatsapp = String(incomingSocial.whatsapp ?? current.socialLinks?.whatsapp ?? '').trim();
-  const nextWebsite = String(incomingSocial.website ?? current.socialLinks?.website ?? '').trim();
+  const nextTwitter = String(patch.twitter ?? incomingSocial.twitter ?? current.socialLinks?.twitter ?? '').trim();
+  const nextWhatsapp = String(patch.whatsapp ?? incomingSocial.whatsapp ?? current.socialLinks?.whatsapp ?? '').trim();
+  const nextWebsite = String(patch.website ?? incomingSocial.website ?? current.socialLinks?.website ?? '').trim();
+  const nextTelegram = String(patch.telegram ?? incomingSocial.telegram ?? current.socialLinks?.telegram ?? '').trim();
 
   const merged = {
     ...current,
@@ -869,12 +865,18 @@ export const saveMasterAdminPermanentProfile = (patch: Record<string, any> = {})
     youtube: nextYoutube,
     instagram: nextInstagram,
     facebook: nextFacebook,
+    twitter: nextTwitter,
+    website: nextWebsite,
+    whatsapp: nextWhatsapp,
+    telegram: nextTelegram,
     socialLinks: {
       website: nextWebsite,
       youtube: nextYoutube,
       facebook: nextFacebook,
+      twitter: nextTwitter,
       whatsapp: nextWhatsapp,
       instagram: nextInstagram,
+      telegram: nextTelegram,
     },
     previousHandles: Array.from(
       new Set([
@@ -1941,9 +1943,7 @@ export const getMastiBaseFeed = async (
           const resolvedVerified = isAdminItem
             ? true
             : parseMastiBaseVerifiedFlag(profile.isVerified ?? item.isVerified);
-          const resolvedBio = isAdminItem
-            ? (String(profile.bio || '').trim() || permanentAdmin?.bio || MASTER_CREATOR_ADMIN_BIO)
-            : (profile.bio || '');
+          const resolvedBio = typeof profile.bio === 'string' ? profile.bio.trim() : '';
           const resolvedSocialLinks = isAdminItem
             ? { ...(permanentAdmin?.socialLinks || {}), ...(profile.socialLinks || {}) }
             : (profile.socialLinks || {});
@@ -6954,14 +6954,16 @@ export const getMastiBaseProfile = async (emailOrId: string) => {
             return cleanAvatar || resolveMasterAdminAvatar(permanentAdmin?.profileImage);
           })()
         : cleanAvatar;
-      const remoteSocial = userObj.socialLinks || profileObj.socialLinks || rootData.socialLinks || data.socialLinks || {};
-      const finalSocialLinks = isAdminProfile
-        ? { ...(permanentAdmin?.socialLinks || {}), ...remoteSocial }
-        : remoteSocial;
-      const remoteBio = String(userObj.bio ?? profileObj.bio ?? rootData.bio ?? data.bio ?? '').trim();
-      const finalBio = isAdminProfile
-        ? (remoteBio || permanentAdmin?.bio || MASTER_CREATOR_ADMIN_BIO)
-        : remoteBio;
+      const remoteSocialRaw = userObj.socialLinks || profileObj.socialLinks || rootData.socialLinks || data.socialLinks || {};
+      const finalSocialLinks = normalizeMastiSocialLinks(remoteSocialRaw);
+      const hasExplicitRemoteBio =
+        typeof userObj.bio === 'string' ||
+        typeof profileObj.bio === 'string' ||
+        typeof rootData.bio === 'string' ||
+        typeof data.bio === 'string';
+      const finalBio = hasExplicitRemoteBio
+        ? String(userObj.bio ?? profileObj.bio ?? rootData.bio ?? data.bio ?? '').trim()
+        : '';
 
       const ownerHandle = isAdminProfile
         ? MASTER_CREATOR_ADMIN_HANDLE
@@ -7483,7 +7485,7 @@ export const getMastiBaseCreatorProfile = async (creatorId: string) => {
               ? MASTER_CREATOR_ADMIN_HANDLE
               : (profileCanon.username ? `@${profileCanon.username.replace(/^@+/, '')}` : ''),
             name: resolvedOwnerName,
-            bio: String(userObj.bio ?? unwrapped.bio ?? raw.bio ?? (isAdminProfile ? permanentAdmin?.bio || MASTER_CREATOR_ADMIN_BIO : '')).trim(),
+            bio: String(userObj.bio ?? unwrapped.bio ?? raw.bio ?? '').trim(),
             followersCount: effectiveFollowersCount,
             followingCount: effectiveFollowingCount,
             postsCount: uploadedMediaList.length > 0
@@ -7865,7 +7867,7 @@ export const syncMastiBaseUser = async (profileData: {
         email,
         name: mastiBashUserLabel,
         username: cleanHandle || (email ? email.split('@')[0] : undefined),
-        bio: profileData.bio ?? '',
+        ...(profileData.isExplicitProfileEdit && typeof profileData.bio === 'string' ? { bio: profileData.bio.trim() } : {}),
         ...(profileData.phoneNumber ? { phoneNumber: profileData.phoneNumber } : {}),
       };
       if (validRemoteAvatar) {
@@ -7938,8 +7940,10 @@ export const syncMastiBaseUser = async (profileData: {
               instagram: String(profileData.socialLinks.instagram || '').trim(),
               youtube: String(profileData.socialLinks.youtube || '').trim(),
               facebook: String(profileData.socialLinks.facebook || '').trim(),
+              twitter: String(profileData.socialLinks.twitter || '').trim(),
               website: String(profileData.socialLinks.website || '').trim(),
               whatsapp: String(profileData.socialLinks.whatsapp || '').trim(),
+              telegram: String(profileData.socialLinks.telegram || '').trim(),
             }
           : undefined;
       const shouldEditProfileMe = Boolean(
@@ -7948,7 +7952,7 @@ export const syncMastiBaseUser = async (profileData: {
       const profileMePayload: Record<string, any> = {
         name: mastiBashUserLabel,
         username: !isGenericHandle ? cleanHandle : undefined,
-        bio: profileData.bio ?? '',
+        ...(profileData.isExplicitProfileEdit && typeof profileData.bio === 'string' ? { bio: profileData.bio.trim() } : {}),
         ...(validRemoteAvatar
           ? {
               avatarUrl: validRemoteAvatar,
@@ -7957,7 +7961,7 @@ export const syncMastiBaseUser = async (profileData: {
             }
           : {}),
         ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
-        ...(socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
+        ...(profileData.isExplicitProfileEdit && socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
       };
 
       const socialSyncPayload: Record<string, any> = {
@@ -7968,7 +7972,7 @@ export const syncMastiBaseUser = async (profileData: {
         userName: mastiBashUserLabel,
         name: mastiBashUserLabel,
         username: !isGenericHandle ? cleanHandle : undefined,
-        bio: profileData.bio ?? '',
+        ...(profileData.isExplicitProfileEdit && typeof profileData.bio === 'string' ? { bio: profileData.bio.trim() } : {}),
         ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
       };
       if (validRemoteAvatar) {
@@ -7976,10 +7980,12 @@ export const syncMastiBaseUser = async (profileData: {
         socialSyncPayload.avatarUrl = validRemoteAvatar;
         socialSyncPayload.profileImage = validRemoteAvatar;
       }
-      if (socialLinksPayload) {
+      if (profileData.isExplicitProfileEdit && socialLinksPayload) {
         socialSyncPayload.socialLinks = socialLinksPayload;
       }
 
+      // Per MastiBase contract: do NOT send placeholder/default bio or socialLinks
+      // on POST /api/auth/email-sync; restore them from res.user instead.
       const emailSyncPayload: Record<string, any> | null = email
         ? {
             email,
@@ -7987,9 +7993,7 @@ export const syncMastiBaseUser = async (profileData: {
             name: mastiBashUserLabel,
             username: !isGenericHandle ? cleanHandle : undefined,
             userName: mastiBashUserLabel,
-            bio: profileData.bio ?? '',
             ...(profileData.forceAvatarUpdate ? { forceAvatarUpdate: true } : {}),
-            ...(socialLinksPayload ? { socialLinks: socialLinksPayload } : {}),
             ...(validRemoteAvatar
               ? {
                   avatarUrl: validRemoteAvatar,
@@ -8021,10 +8025,16 @@ export const syncMastiBaseUser = async (profileData: {
             validRemoteAvatar &&
             pReturnedAvatar !== validRemoteAvatar,
         );
-        // If PUT /profile/me fails OR doesn't echo back the newly uploaded DP,
+        const pReturnedBio = typeof pUser?.bio === 'string' ? pUser.bio.trim() : undefined;
+        const bioNotYetReflected = Boolean(
+          profileData.isExplicitProfileEdit === true &&
+            typeof profileData.bio === 'string' &&
+            (pReturnedBio === undefined || pReturnedBio !== profileData.bio.trim()),
+        );
+        // If PUT /profile/me fails OR doesn't echo back the newly uploaded DP/bio,
         // also sync via /api/v1/social/user/sync and /api/auth/email-sync so MastiBase
-        // persists avatarUrl across all profile/feed/social records.
-        if (!profileMeResult.ok || avatarNotYetReflected) {
+        // persists avatarUrl and bio across all profile/feed/social records.
+        if (!profileMeResult.ok || avatarNotYetReflected || bioNotYetReflected) {
           const [sRes, eRes] = await Promise.all([
             sendSyncWithUsernameFallback(
               mastiEndpoints.auth.userSync,
@@ -8207,20 +8217,22 @@ export const syncMastiBaseUser = async (profileData: {
       : finalAvatar;
     const explicitBioEdit = Boolean(profileData.isExplicitProfileEdit && typeof profileData.bio === 'string');
     const submittedBio = typeof profileData.bio === 'string' ? profileData.bio.trim() : '';
-    const serverBio = typeof resolvedUser?.bio === 'string' ? resolvedUser.bio.trim() : '';
-    const resolvedSyncBio = explicitBioEdit
-      ? submittedBio
-      : isAdminSync
-        ? (permanentAdmin?.hasCustomBio
-            ? String(permanentAdmin.bio ?? '').trim()
-            : (submittedBio || serverBio || permanentAdmin?.bio || MASTER_CREATOR_ADMIN_BIO))
-        : (submittedBio || serverBio);
+    const hasServerBio = typeof resolvedUser?.bio === 'string';
+    const serverBio = hasServerBio ? resolvedUser.bio.trim() : '';
+    const resolvedSyncBio = hasServerBio
+      ? serverBio
+      : explicitBioEdit
+        ? submittedBio
+        : '';
+    const resolvedSyncSocialLinks = normalizeMastiSocialLinks(
+      resolvedUser?.socialLinks ?? (explicitBioEdit ? profileData.socialLinks : undefined),
+    );
     if (isAdminSync) {
       saveMasterAdminPermanentProfile({
-        ...(explicitBioEdit ? { bio: submittedBio, hasCustomBio: true } : !permanentAdmin?.hasCustomBio ? { bio: resolvedSyncBio } : {}),
+        ...(explicitBioEdit || hasServerBio ? { bio: resolvedSyncBio, hasCustomBio: true } : {}),
         profileImage: resolvedAdminSyncAvatar,
         ...(isCustomMasterAdminAvatar(resolvedAdminSyncAvatar) ? { hasCustomDp: true } : {}),
-        socialLinks: profileData.socialLinks || resolvedUser?.socialLinks || permanentAdmin?.socialLinks || {},
+        socialLinks: resolvedSyncSocialLinks,
       });
       saveMastiBaseUidMapping(MASTER_CREATOR_ADMIN_LEGACY_ALIASES, {
         id: MASTER_CREATOR_ADMIN_MASTIBASE_ID,
@@ -8255,7 +8267,7 @@ export const syncMastiBaseUser = async (profileData: {
       profileImage: resolvedAdminSyncAvatar,
       bio: resolvedSyncBio,
       isVerified: isAdminSync ? true : (detectedVerified || parseMastiBaseVerifiedFlag(resolvedUser?.isVerified)),
-      socialLinks: resolvedUser?.socialLinks || profileData.socialLinks || {},
+      socialLinks: resolvedSyncSocialLinks,
       profile: resolvedUser || profileData,
     };
   } catch (err) {
@@ -8274,7 +8286,7 @@ export const syncMastiBaseUser = async (profileData: {
     userId: isAdminSync ? MASTER_CREATOR_ADMIN_HANDLE : handleWithAt,
     avatarUrl: offlineFallbackAvatar,
     profileImage: offlineFallbackAvatar,
-    bio: isAdminSync ? (String(profileData.bio || '').trim() || permanentAdmin?.bio || MASTER_CREATOR_ADMIN_BIO) : (profileData.bio ?? ''),
+    bio: typeof profileData.bio === 'string' ? profileData.bio.trim() : '',
     ...(isAdminSync ? { isVerified: true } : {}),
     socialLinks: profileData.socialLinks || permanentAdmin?.socialLinks || {},
     profile: profileData,
@@ -8342,7 +8354,7 @@ export const searchMastiBase = async (q: string, type = 'all') => {
             userId: MASTER_CREATOR_ADMIN_HANDLE,
             avatarUrl: avatar,
             profileImage: avatar,
-            bio: u?.bio || perm.bio || MASTER_CREATOR_ADMIN_BIO,
+            bio: typeof u?.bio === 'string' ? u.bio.trim() : '',
             isVerified: true,
           };
         }
@@ -10382,6 +10394,239 @@ export const getMastiBaseWalletTransactions = async (
   }
 };
 
+export interface MastiSocialLinks {
+  instagram: string;
+  youtube: string;
+  facebook: string;
+  twitter: string;
+  website: string;
+  whatsapp: string;
+  telegram: string;
+}
+
+export const normalizeMastiSocialLinks = (raw: any): MastiSocialLinks => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    instagram: String(src.instagram ?? '').trim(),
+    youtube: String(src.youtube ?? '').trim(),
+    facebook: String(src.facebook ?? '').trim(),
+    twitter: String(src.twitter ?? '').trim(),
+    website: String(src.website ?? '').trim(),
+    whatsapp: String(src.whatsapp ?? '').trim(),
+    telegram: String(src.telegram ?? '').trim(),
+  };
+};
+
+const resolveOwnMbTokenForBio = (identity?: {
+  uid?: string | null;
+  email?: string | null;
+  mastiBaseUserId?: string | null;
+  userId?: string | null;
+}): string => {
+  const session = identity ? getMastiBaseUserSession(identity) : null;
+  if (session?.token) return String(session.token).trim();
+  if (activeMastiUserContext?.token) {
+    const activeEmail = String(activeMastiUserContext.email || '').trim().toLowerCase();
+    const targetEmail = String(identity?.email || '').trim().toLowerCase();
+    const activeUid = String(activeMastiUserContext.uid || '').trim();
+    const targetUid = String(identity?.uid || '').trim();
+    const activeMbId = String(activeMastiUserContext.mastiBaseUserId || '').trim();
+    const targetMbId = String(identity?.mastiBaseUserId || '').trim();
+    const emailMatches = !targetEmail || !activeEmail || targetEmail === activeEmail;
+    const uidMatches = !targetUid || !activeUid || targetUid === activeUid;
+    const mbMatches = !targetMbId || !activeMbId || targetMbId === activeMbId;
+    if (emailMatches && uidMatches && mbMatches) {
+      return String(activeMastiUserContext.token).trim();
+    }
+  }
+  const stored = readMastiAuthStorage();
+  if (stored.token && stored.user && identity) {
+    const sEmail = String(stored.user.email || '').trim().toLowerCase();
+    const tEmail = String(identity.email || '').trim().toLowerCase();
+    const sUid = String(stored.user.firebaseUid || stored.user.uid || '').trim();
+    const tUid = String(identity.uid || '').trim();
+    const sMbId = String(stored.user.id || stored.user.mastiBaseUserId || '').trim();
+    const tMbId = String(identity.mastiBaseUserId || '').trim();
+    if (
+      (tEmail && sEmail && tEmail === sEmail) ||
+      (tUid && sUid && tUid === sUid) ||
+      (tMbId && sMbId && tMbId === sMbId)
+    ) {
+      return String(stored.token).trim();
+    }
+  }
+  return '';
+};
+
+/**
+ * Save bio & all 7 socialLinks strictly for the logged-in user.
+ * Calls PUT /api/videos/social/profile/me first, with fallback to
+ * PUT /api/v1/social/user/<userIdOrEmail>/bio.
+ */
+export const saveMastiBaseBioAndSocialLinks = async (params: {
+  bio: string;
+  socialLinks: Partial<MastiSocialLinks>;
+  userIdOrEmail?: string | null;
+  uid?: string | null;
+  email?: string | null;
+  mastiBaseUserId?: string | null;
+  firebaseIdToken?: string | null;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  bio: string;
+  socialLinks: MastiSocialLinks;
+  user: any | null;
+  error?: string;
+}> => {
+  const cleanBio = String(params.bio ?? '').trim();
+  const cleanLinks = normalizeMastiSocialLinks(params.socialLinks);
+  const payload = {
+    bio: cleanBio,
+    socialLinks: cleanLinks,
+  };
+  const bearerToken =
+    resolveOwnMbTokenForBio({
+      uid: params.uid,
+      email: params.email,
+      mastiBaseUserId: params.mastiBaseUserId,
+      userId: params.userIdOrEmail,
+    }) || String(params.firebaseIdToken || '').trim();
+  const targetUserIdOrEmail = String(
+    params.userIdOrEmail || params.mastiBaseUserId || params.email || params.uid || '',
+  )
+    .trim()
+    .replace(/^@+/, '');
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+    ...(targetUserIdOrEmail ? { 'x-user-id': targetUserIdOrEmail } : {}),
+  };
+
+  const extractBioResponse = (data: any) => {
+    const userObj = data?.user || data?.data?.user || data?.profile || data?.data?.profile || null;
+    const rawBio =
+      typeof data?.bio === 'string'
+        ? data.bio
+        : typeof userObj?.bio === 'string'
+          ? userObj.bio
+          : typeof data?.data?.bio === 'string'
+            ? data.data.bio
+            : cleanBio;
+    const rawLinks =
+      data?.socialLinks ??
+      userObj?.socialLinks ??
+      data?.data?.socialLinks ??
+      cleanLinks;
+    return {
+      bio: String(rawBio ?? '').trim(),
+      socialLinks: normalizeMastiSocialLinks(rawLinks),
+      user: userObj,
+    };
+  };
+
+  let lastStatus = 0;
+  let lastError = '';
+
+  // Primary endpoint: PUT /api/videos/social/profile/me
+  try {
+    const res = await mastiFetch(mastiEndpoints.auth.profileMe, {
+      method: 'PUT',
+      extraHeaders: headers,
+      body: JSON.stringify(payload),
+    });
+    lastStatus = res.status;
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success !== false) {
+      const parsed = extractBioResponse(data);
+      return { ok: true, status: res.status, ...parsed };
+    }
+    lastError = String(data?.error || data?.message || `HTTP ${res.status}`);
+  } catch (err: any) {
+    lastError = String(err?.message || 'Network error');
+  }
+
+  // Fallback endpoint: PUT /api/v1/social/user/<userIdOrEmail>/bio
+  if (targetUserIdOrEmail) {
+    try {
+      const res = await mastiFetch(mastiEndpoints.auth.userBio(targetUserIdOrEmail), {
+        method: 'PUT',
+        extraHeaders: headers,
+        body: JSON.stringify(payload),
+      });
+      lastStatus = res.status;
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success !== false) {
+        const parsed = extractBioResponse(data);
+        return { ok: true, status: res.status, ...parsed };
+      }
+      lastError = String(data?.error || data?.message || `HTTP ${res.status}`);
+    } catch (err: any) {
+      lastError = String(err?.message || 'Network error');
+    }
+  }
+
+  return {
+    ok: false,
+    status: lastStatus,
+    bio: cleanBio,
+    socialLinks: cleanLinks,
+    user: null,
+    error: lastError || 'Failed to save bio and social links.',
+  };
+};
+
+/**
+ * Quick bio & socialLinks fetch for any creator:
+ * GET /api/v1/social/user/<userIdOrEmail>/bio
+ */
+export const getMastiBaseUserBio = async (
+  userIdOrEmail: string,
+  identity?: {
+    uid?: string | null;
+    email?: string | null;
+    mastiBaseUserId?: string | null;
+    userId?: string | null;
+  },
+): Promise<{
+  bio: string;
+  socialLinks: MastiSocialLinks;
+  user: any | null;
+} | null> => {
+  const cleanId = String(userIdOrEmail || '').trim().replace(/^@+/, '');
+  if (!cleanId) return null;
+  const bearerToken = resolveOwnMbTokenForBio(identity);
+  try {
+    const res = await mastiFetch(`${mastiEndpoints.auth.userBio(cleanId)}?_t=${Date.now()}`, {
+      method: 'GET',
+      omitContentType: true,
+      cache: 'no-store',
+      ...(bearerToken ? { extraHeaders: { Authorization: `Bearer ${bearerToken}` } } : {}),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || data.success === false) return null;
+    const userObj = data?.user || data?.data?.user || data?.profile || data?.data?.profile || null;
+    const rawBio =
+      typeof data?.bio === 'string'
+        ? data.bio
+        : typeof userObj?.bio === 'string'
+          ? userObj.bio
+          : typeof data?.data?.bio === 'string'
+            ? data.data.bio
+            : '';
+    const rawLinks = data?.socialLinks ?? userObj?.socialLinks ?? data?.data?.socialLinks ?? {};
+    return {
+      bio: String(rawBio ?? '').trim(),
+      socialLinks: normalizeMastiSocialLinks(rawLinks),
+      user: userObj,
+    };
+  } catch {
+    return null;
+  }
+};
+
 export const updateMastiBaseMyProfile = syncMastiBaseUser;
 
 export const reportMastiBaseVideo = async (
@@ -10808,6 +11053,9 @@ export default {
   lookupMastiBaseUser,
   syncMastiBaseUser,
   updateMastiBaseMyProfile,
+  normalizeMastiSocialLinks,
+  saveMastiBaseBioAndSocialLinks,
+  getMastiBaseUserBio,
   saveMastiBaseUidMapping,
   getCachedMastiBaseAliases,
   resolveMastiBaseOwnerAliases,

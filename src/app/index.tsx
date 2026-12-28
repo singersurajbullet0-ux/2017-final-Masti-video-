@@ -163,6 +163,9 @@ import {
   resolveNotificationActorMeta,
   saveMasterAdminPermanentProfile,
   fetchMasterAdminLiveAvatarFromMastiBase,
+  saveMastiBaseBioAndSocialLinks,
+  getMastiBaseUserBio,
+  normalizeMastiSocialLinks,
 } from '../lib/mastiBase';
 import {
   extractLinksFromVideoRecord,
@@ -460,15 +463,29 @@ const PROFILE_CORE_TEXT_FIELDS = [
   'youtube',
   'instagram',
   'facebook',
+  'twitter',
   'website',
   'whatsapp',
+  'telegram',
 ];
-const PROFILE_CORE_BOOLEAN_FIELDS = ['isVerified', 'profileImageSyncPending', 'welcomeNotifSent'];
+const PROFILE_CORE_BOOLEAN_FIELDS = ['isVerified', 'profileImageSyncPending', 'welcomeNotifSent', 'hasCustomBio'];
 
 const profileCoreStorageKey = (accountId: string) =>
   `${PROFILE_CORE_STORAGE_PREFIX}${accountId}`;
 
 const PERMANENT_USER_BIO_STORAGE_KEY = '@masti_permanent_user_bio_v1';
+const permanentUserBioMemoryMap: Record<string, { bio: string; updatedAt: number }> = {};
+
+const clearPermanentUserBioCache = (): void => {
+  Object.keys(permanentUserBioMemoryMap).forEach((k) => {
+    delete permanentUserBioMemoryMap[k];
+  });
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(PERMANENT_USER_BIO_STORAGE_KEY);
+    } catch {}
+  }
+};
 
 const normalizeBioLookupKeys = (keys: Array<string | null | undefined>): string[] =>
   Array.from(
@@ -482,17 +499,24 @@ const normalizeBioLookupKeys = (keys: Array<string | null | undefined>): string[
 const readPermanentUserBioEntry = (
   keys: Array<string | null | undefined>,
 ): { bio: string; updatedAt: number } | null => {
-  if (typeof localStorage === 'undefined') return null;
   const normKeys = normalizeBioLookupKeys(keys);
   if (!normKeys.length) return null;
-  try {
-    const raw = localStorage.getItem(PERMANENT_USER_BIO_STORAGE_KEY);
-    if (!raw) return null;
-    const map = JSON.parse(raw);
-    if (!map || typeof map !== 'object') return null;
-    let best: { bio: string; updatedAt: number } | null = null;
-    for (const k of normKeys) {
-      const entry = map[k];
+  let storedMap: Record<string, any> | null = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(PERMANENT_USER_BIO_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          storedMap = parsed;
+        }
+      }
+    } catch {}
+  }
+  let best: { bio: string; updatedAt: number } | null = null;
+  for (const k of normKeys) {
+    const candidates = [permanentUserBioMemoryMap[k], storedMap?.[k]];
+    for (const entry of candidates) {
       if (entry && typeof entry === 'object' && typeof entry.bio === 'string') {
         const ts = Number(entry.updatedAt || 0);
         if (!best || ts >= best.updatedAt) {
@@ -500,29 +524,40 @@ const readPermanentUserBioEntry = (
         }
       }
     }
-    return best;
-  } catch {
-    return null;
   }
+  return best;
 };
 
 const savePermanentUserBio = (
   keys: Array<string | null | undefined>,
   nextBio: string,
 ): void => {
-  if (typeof localStorage === 'undefined') return;
   const normKeys = normalizeBioLookupKeys(keys);
   if (!normKeys.length) return;
+  const record = { bio: String(nextBio ?? ''), updatedAt: Date.now() };
+  for (const k of normKeys) {
+    permanentUserBioMemoryMap[k] = record;
+  }
+  if (typeof localStorage === 'undefined') return;
   try {
     const raw = localStorage.getItem(PERMANENT_USER_BIO_STORAGE_KEY);
     const map = raw ? JSON.parse(raw) : {};
     const safeMap = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
-    const record = { bio: String(nextBio ?? ''), updatedAt: Date.now() };
     for (const k of normKeys) {
       safeMap[k] = record;
     }
     localStorage.setItem(PERMANENT_USER_BIO_STORAGE_KEY, JSON.stringify(safeMap));
-  } catch {}
+  } catch {
+    // Fallback if localStorage is tight on quota: keep the updated record in memory
+    // and rewrite only the keys we just updated so the old bio cannot stick.
+    try {
+      const minimalMap: Record<string, { bio: string; updatedAt: number }> = {};
+      for (const k of normKeys) {
+        minimalMap[k] = record;
+      }
+      localStorage.setItem(PERMANENT_USER_BIO_STORAGE_KEY, JSON.stringify(minimalMap));
+    } catch {}
+  }
 };
 
 const PUBLIC_AVATAR_PLACEHOLDER_KEYS = new Set([
@@ -6923,9 +6958,11 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
   const [bio, setBio] = useState("");
   const [youtube, setYoutube] = useState("");
   const [facebook, setFacebook] = useState("");
+  const [twitter, setTwitter] = useState("");
   const [instagram, setInstagram] = useState("");
   const [website, setWebsite] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
+  const [telegram, setTelegram] = useState("");
   const latestProfileFieldsRef = useRef({
     name,
     userId,
@@ -6933,8 +6970,10 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
     instagram,
     youtube,
     facebook,
+    twitter,
     website,
     whatsapp,
+    telegram,
     mastiBaseUserId,
     editProfile,
     isSavingProfile,
@@ -6946,8 +6985,10 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
     instagram,
     youtube,
     facebook,
+    twitter,
     website,
     whatsapp,
+    telegram,
     mastiBaseUserId,
     editProfile,
     isSavingProfile,
@@ -7481,18 +7522,19 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
         }
         if (liveAdminName) setName(liveAdminName);
         if (liveAdminHandle) setUserId(liveAdminHandle);
-        if (liveAdminBio) {
-          const lockedAdminBio = readPermanentUserBioEntry([
-            accountId,
-            effectiveEmail,
-            resolvedMastiId,
-            userId,
-            ...MASTER_CREATOR_ADMIN_LEGACY_ALIASES,
-          ]);
-          if (!lockedAdminBio) {
-            setBio(liveAdminBio);
-            saveMasterAdminPermanentProfile({ bio: liveAdminBio });
-          }
+        if (typeof profile.bio === 'string') {
+          setBio(liveAdminBio);
+          savePermanentUserBio(
+            [
+              accountId,
+              effectiveEmail,
+              resolvedMastiId,
+              userId,
+              ...MASTER_CREATOR_ADMIN_LEGACY_ALIASES,
+            ],
+            liveAdminBio,
+          );
+          saveMasterAdminPermanentProfile({ bio: liveAdminBio, hasCustomBio: true });
         }
       }
 
@@ -7821,23 +7863,25 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
           return changed ? next : prev;
         });
       }
-      if (profile.bio && !bio.trim() && !editProfile && !isSavingProfile) {
-        const lockedBio = readPermanentUserBioEntry([
-          accountId,
-          effectiveEmail,
-          mastiBaseUserId,
-          userId,
-        ]);
-        if (!lockedBio) {
-          setBio(String(profile.bio).trim());
+      if (!profile.isSyntheticStub && !profile.lookupFailed && !editProfileRef.current && !isSavingProfileRef.current) {
+        if (typeof profile.bio === 'string') {
+          const serverBio = profile.bio.trim();
+          setBio(serverBio);
+          savePermanentUserBio(
+            [accountId, effectiveEmail, resolvedMastiId, userId],
+            serverBio,
+          );
         }
-      }
-      if (profile.socialLinks && typeof profile.socialLinks === 'object' && !editProfile && !isSavingProfile) {
-        if (!youtube.trim() && profile.socialLinks.youtube) setYoutube(String(profile.socialLinks.youtube).trim());
-        if (!instagram.trim() && profile.socialLinks.instagram) setInstagram(String(profile.socialLinks.instagram).trim());
-        if (!facebook.trim() && profile.socialLinks.facebook) setFacebook(String(profile.socialLinks.facebook).trim());
-        if (!website.trim() && profile.socialLinks.website) setWebsite(String(profile.socialLinks.website).trim());
-        if (!whatsapp.trim() && profile.socialLinks.whatsapp) setWhatsapp(String(profile.socialLinks.whatsapp).trim());
+        if (profile.socialLinks && typeof profile.socialLinks === 'object') {
+          const normalizedLinks = normalizeMastiSocialLinks(profile.socialLinks);
+          setYoutube(normalizedLinks.youtube);
+          setInstagram(normalizedLinks.instagram);
+          setFacebook(normalizedLinks.facebook);
+          setTwitter(normalizedLinks.twitter);
+          setWebsite(normalizedLinks.website);
+          setWhatsapp(normalizedLinks.whatsapp);
+          setTelegram(normalizedLinks.telegram);
+        }
       }
 
       const isMasterAdminRefresh = isMasterCreatorAdminIdentity(
@@ -11315,9 +11359,7 @@ const LONG_PRESS_THRESHOLD = 320; // ms — below this on release = "tap", >= th
     user: creatorHandle,
     name: creatorName,
     userId: creatorHandle,
-    bio: isMasterAdminVideo
-      ? (isCurrentAccountVideo ? (bio || adminPerm?.bio || MASTER_CREATOR_ADMIN_BIO) : (v.profile?.bio || adminPerm?.bio || MASTER_CREATOR_ADMIN_BIO))
-      : (isCurrentAccountVideo ? bio : v.profile?.bio || ''),
+    bio: isCurrentAccountVideo ? bio : (typeof v.profile?.bio === 'string' ? v.profile.bio : ''),
     profileImage: isCurrentAccountVideo && profileImage
       ? profileImage
       : resolvedPersistedProfileImage,
@@ -17571,6 +17613,17 @@ useEffect(() => {
       }
       // Synchronously update active identity and reset follow state before any async
       // hydration so mixed identities never leak between accounts.
+      if (user?.uid && hydratedProfileUidRef.current && hydratedProfileUidRef.current !== user.uid) {
+        clearPermanentUserBioCache();
+        setBio('');
+        setYoutube('');
+        setInstagram('');
+        setFacebook('');
+        setTwitter('');
+        setWebsite('');
+        setWhatsapp('');
+        setTelegram('');
+      }
       setName(syncNextName);
       setUserId(syncNextHandle);
       setPreviousHandles([]);
@@ -17618,6 +17671,7 @@ useEffect(() => {
       // A signed-out auth event must never fall back to the last UID on this
       // device. The account ID is the only account identity.
       if (!user?.uid) {
+        clearPermanentUserBioCache();
         setMastiBaseActiveUser(null);
         hydratedProfileUidRef.current = null;
         setIsLoggedIn(false);
@@ -17636,8 +17690,10 @@ useEffect(() => {
         setYoutube('');
         setInstagram('');
         setFacebook('');
+        setTwitter('');
         setWebsite('');
         setWhatsapp('');
+        setTelegram('');
         setBackendVideos([]);
         setFollowingBackendVideos(null);
         setVideos([]);
@@ -17724,11 +17780,14 @@ useEffect(() => {
       let persistedMastiBaseUserId: any = null;
       let candidateHydratedDp = '';
       let persistedBio = '';
+      let persistedHasCustomBio = false;
       let persistedYoutube = '';
       let persistedInstagram = '';
       let persistedFacebook = '';
+      let persistedTwitter = '';
       let persistedWebsite = '';
       let persistedWhatsapp = '';
+      let persistedTelegram = '';
       let isMasterAdmin = isMasterCreatorAdminIdentity(accountId, user.email);
       let masterAdminBackup: Record<string, any> | null = isMasterAdmin
         ? readMasterAdminPermanentProfile()
@@ -17920,12 +17979,19 @@ useEffect(() => {
           persistedMastiBaseUserId,
           ...(isMasterAdmin ? MASTER_CREATOR_ADMIN_LEGACY_ALIASES : []),
         ]);
+        const coreHasCustomBio = value('hasCustomBio', saved.hasCustomBio) === true;
+        persistedHasCustomBio = Boolean(
+          permanentBioEntry ||
+            coreHasCustomBio ||
+            (isMasterAdmin && masterAdminBackup?.hasCustomBio === true),
+        );
         persistedBio = permanentBioEntry
           ? permanentBioEntry.bio
-          : String(
-              value('bio', saved.bio ?? '') ||
-                (isMasterAdmin ? masterAdminBackup?.bio || MASTER_CREATOR_ADMIN_BIO : ''),
-            );
+          : coreHasCustomBio
+            ? String(value('bio', saved.bio ?? '') ?? '').trim()
+            : isMasterAdmin && masterAdminBackup?.hasCustomBio
+              ? String(masterAdminBackup.bio ?? '').trim()
+              : String(value('bio', saved.bio ?? '') || '');
         setBio(persistedBio);
         const rawSavedProfileImage = value('profileImage', saved.profileImage ?? '');
         const savedProfileImage = normalizeMastiAvatarUrl(rawSavedProfileImage, isMasterAdmin);
@@ -18017,16 +18083,23 @@ useEffect(() => {
             (isMasterAdmin ? masterAdminBackup?.instagram || '' : ''),
         );
         persistedFacebook = String(
-          value('facebook', saved.facebook ?? saved.socialLinks?.facebook ?? '') ||
-            (isMasterAdmin ? masterAdminBackup?.facebook || '' : ''),
+          value('facebook', saved.facebook ?? saved.socialLinks?.facebook ?? '') || '',
+        );
+        persistedTwitter = String(
+          value('twitter', saved.twitter ?? saved.socialLinks?.twitter ?? '') || '',
         );
         persistedWebsite = String(value('website', saved.website ?? saved.socialLinks?.website ?? '') || '');
         persistedWhatsapp = String(value('whatsapp', saved.whatsapp ?? saved.socialLinks?.whatsapp ?? '') || '');
+        persistedTelegram = String(
+          value('telegram', saved.telegram ?? saved.socialLinks?.telegram ?? '') || '',
+        );
         setYoutube(persistedYoutube);
         setInstagram(persistedInstagram);
         setFacebook(persistedFacebook);
+        setTwitter(persistedTwitter);
         setWebsite(persistedWebsite);
         setWhatsapp(persistedWhatsapp);
+        setTelegram(persistedTelegram);
         if (isMasterAdmin) {
           saveMasterAdminPermanentProfile({
             bio: persistedBio,
@@ -18189,14 +18262,20 @@ useEffect(() => {
         const hasRealHandle =
           Boolean(reconcileHandle) && !isPlaceholderProfileHandle(reconcileHandle);
         const reconcileName = isMasterAdmin ? MASTER_CREATOR_ADMIN_DISPLAY_NAME : persistedName;
-        const reconcileBio = (persistedBio || (isMasterAdmin ? MASTER_CREATOR_ADMIN_BIO : '')).trim();
-        const reconcileSocial = {
-          instagram: persistedInstagram.trim(),
-          youtube: persistedYoutube.trim(),
-          facebook: persistedFacebook.trim(),
-          website: persistedWebsite.trim(),
-          whatsapp: persistedWhatsapp.trim(),
-        };
+        const reconcileHasCustomBio = Boolean(
+          persistedHasCustomBio ||
+            (isMasterAdmin && masterAdminBackup?.hasCustomBio === true),
+        );
+        const reconcileBio = String(persistedBio ?? '').trim();
+        const reconcileSocial = normalizeMastiSocialLinks({
+          instagram: persistedInstagram,
+          youtube: persistedYoutube,
+          facebook: persistedFacebook,
+          twitter: persistedTwitter,
+          website: persistedWebsite,
+          whatsapp: persistedWhatsapp,
+          telegram: persistedTelegram,
+        });
         if (effectiveSyncEmail) {
           void (async () => {
             try {
@@ -18406,18 +18485,21 @@ useEffect(() => {
                     effectiveName = remoteCleanName;
                     setName(remoteCleanName);
                   }
-                  const remoteAdminBio = String(remoteProfile.bio || '').trim();
-                  const lockedBootAdminBio = readPermanentUserBioEntry([
-                    accountId,
-                    effectiveSyncEmail,
-                    remoteHandle,
-                    resolvedRemoteId,
-                    ...MASTER_CREATOR_ADMIN_LEGACY_ALIASES,
-                  ]);
-                  if (remoteAdminBio && !lockedBootAdminBio) {
+                  if (typeof remoteProfile.bio === 'string' && !remoteProfile.isSyntheticStub) {
+                    const remoteAdminBio = remoteProfile.bio.trim();
                     effectiveBio = remoteAdminBio;
                     setBio(remoteAdminBio);
-                    saveMasterAdminPermanentProfile({ bio: remoteAdminBio });
+                    savePermanentUserBio(
+                      [
+                        accountId,
+                        effectiveSyncEmail,
+                        remoteHandle,
+                        resolvedRemoteId,
+                        ...MASTER_CREATOR_ADMIN_LEGACY_ALIASES,
+                      ],
+                      remoteAdminBio,
+                    );
+                    saveMasterAdminPermanentProfile({ bio: remoteAdminBio, hasCustomBio: true });
                   }
                 }
                 if (!isMasterAdmin && !isUserEditingOrSavingNow) {
@@ -18448,38 +18530,32 @@ useEffect(() => {
                     setName(remoteCleanName);
                   }
                 }
-                if (!isUserEditingOrSavingNow && !effectiveBio && !String(latestBootCheck.bio || '').trim() && remoteProfile.bio) {
-                  const lockedBootBio = readPermanentUserBioEntry([
-                    accountId,
-                    effectiveSyncEmail,
-                    effectiveHandle,
-                    resolvedRemoteId,
-                  ]);
-                  if (!lockedBootBio) {
-                    effectiveBio = String(remoteProfile.bio).trim();
+                if (!isUserEditingOrSavingNow && !remoteProfile.isSyntheticStub && !remoteProfile.lookupFailed) {
+                  if (typeof remoteProfile.bio === 'string') {
+                    effectiveBio = remoteProfile.bio.trim();
                     setBio(effectiveBio);
+                    savePermanentUserBio(
+                      [accountId, effectiveSyncEmail, effectiveHandle, resolvedRemoteId],
+                      effectiveBio,
+                    );
                   }
-                }
-                const rLinks = remoteProfile.socialLinks || {};
-                if (!effectiveSocial.instagram && rLinks.instagram) {
-                  effectiveSocial.instagram = String(rLinks.instagram).trim();
-                  setInstagram(effectiveSocial.instagram);
-                }
-                if (!effectiveSocial.youtube && rLinks.youtube) {
-                  effectiveSocial.youtube = String(rLinks.youtube).trim();
-                  setYoutube(effectiveSocial.youtube);
-                }
-                if (!effectiveSocial.facebook && rLinks.facebook) {
-                  effectiveSocial.facebook = String(rLinks.facebook).trim();
-                  setFacebook(effectiveSocial.facebook);
-                }
-                if (!effectiveSocial.website && rLinks.website) {
-                  effectiveSocial.website = String(rLinks.website).trim();
-                  setWebsite(effectiveSocial.website);
-                }
-                if (!effectiveSocial.whatsapp && rLinks.whatsapp) {
-                  effectiveSocial.whatsapp = String(rLinks.whatsapp).trim();
-                  setWhatsapp(effectiveSocial.whatsapp);
+                  if (remoteProfile.socialLinks && typeof remoteProfile.socialLinks === 'object') {
+                    const rLinks = normalizeMastiSocialLinks(remoteProfile.socialLinks);
+                    effectiveSocial.instagram = rLinks.instagram;
+                    effectiveSocial.youtube = rLinks.youtube;
+                    effectiveSocial.facebook = rLinks.facebook;
+                    effectiveSocial.twitter = rLinks.twitter;
+                    effectiveSocial.website = rLinks.website;
+                    effectiveSocial.whatsapp = rLinks.whatsapp;
+                    effectiveSocial.telegram = rLinks.telegram;
+                    setInstagram(rLinks.instagram);
+                    setYoutube(rLinks.youtube);
+                    setFacebook(rLinks.facebook);
+                    setTwitter(rLinks.twitter);
+                    setWebsite(rLinks.website);
+                    setWhatsapp(rLinks.whatsapp);
+                    setTelegram(rLinks.telegram);
+                  }
                 }
 
                 if (remoteProfile.hasFollowLists) {
@@ -18645,8 +18721,19 @@ useEffect(() => {
                 if (isCustomMasterAdminAvatar(preservedAdminDp) && /^https?:\/\//i.test(preservedAdminDp)) {
                   remoteDpUrl = preservedAdminDp;
                 }
+                const lockedBootAdminBioForPersist = readPermanentUserBioEntry([
+                  accountId,
+                  effectiveSyncEmail,
+                  effectiveHandle,
+                  MASTER_CREATOR_ADMIN_MASTIBASE_ID,
+                  ...MASTER_CREATOR_ADMIN_LEGACY_ALIASES,
+                ]);
+                const persistedAdminBootBio = lockedBootAdminBioForPersist
+                  ? lockedBootAdminBioForPersist.bio
+                  : String(effectiveBio ?? '').trim();
                 saveMasterAdminPermanentProfile({
-                  bio: effectiveBio || masterAdminBackup?.bio || MASTER_CREATOR_ADMIN_BIO,
+                  bio: persistedAdminBootBio,
+                  ...(lockedBootAdminBioForPersist || masterAdminBackup?.hasCustomBio ? { hasCustomBio: true } : {}),
                   profileImage: preservedAdminDp,
                   ...(isCustomMasterAdminAvatar(preservedAdminDp) ? { hasCustomDp: true } : {}),
                   youtube: effectiveSocial.youtube,
@@ -18660,11 +18747,15 @@ useEffect(() => {
                   username: MASTER_CREATOR_ADMIN_HANDLE,
                   mastiBaseUserId: MASTER_CREATOR_ADMIN_MASTIBASE_ID,
                   isVerified: true,
-                  bio: effectiveBio || MASTER_CREATOR_ADMIN_BIO,
+                  bio: persistedAdminBootBio,
                   profileImage: preservedAdminDp,
                   youtube: effectiveSocial.youtube,
                   instagram: effectiveSocial.instagram,
                   facebook: effectiveSocial.facebook,
+                  twitter: effectiveSocial.twitter,
+                  website: effectiveSocial.website,
+                  whatsapp: effectiveSocial.whatsapp,
+                  telegram: effectiveSocial.telegram,
                 }).catch(() => {});
               }
 
@@ -18694,13 +18785,15 @@ useEffect(() => {
                 : isMasterAdmin
                   ? effectiveBio
                   : (String(liveFieldsAtSync.bio || '').trim() || effectiveBio);
-              const finalBootSocial = {
+              const finalBootSocial = normalizeMastiSocialLinks({
                 instagram: String(liveFieldsAtSync.instagram || '').trim() || effectiveSocial.instagram,
                 youtube: String(liveFieldsAtSync.youtube || '').trim() || effectiveSocial.youtube,
                 facebook: String(liveFieldsAtSync.facebook || '').trim() || effectiveSocial.facebook,
+                twitter: String(liveFieldsAtSync.twitter || '').trim() || effectiveSocial.twitter,
                 website: String(liveFieldsAtSync.website || '').trim() || effectiveSocial.website,
                 whatsapp: String(liveFieldsAtSync.whatsapp || '').trim() || effectiveSocial.whatsapp,
-              };
+                telegram: String(liveFieldsAtSync.telegram || '').trim() || effectiveSocial.telegram,
+              });
               const liveDpAtSync = normalizeMastiAvatarUrl(profileImageRef.current || '');
               const finalBootDpUrl =
                 remoteDpUrl ||
@@ -18739,10 +18832,38 @@ useEffect(() => {
                     username: finalBootHandle.replace(/^@+/, ''),
                     userId: finalBootHandle,
                     avatarUrl: (finalBootDpUrl && /^https?:\/\//i.test(finalBootDpUrl)) ? finalBootDpUrl : undefined,
-                    bio: finalBootBio,
-                    socialLinks: finalBootSocial,
                   })
                 : remoteProfile;
+              if (
+                syncedOnBoot &&
+                appAuth.currentUser?.uid === accountId &&
+                !editProfileRef.current &&
+                !isSavingProfileRef.current
+              ) {
+                if (typeof syncedOnBoot.bio === 'string') {
+                  const restoredBootBio = syncedOnBoot.bio.trim();
+                  setBio(restoredBootBio);
+                  savePermanentUserBio(
+                    [
+                      accountId,
+                      effectiveSyncEmail,
+                      finalBootHandle,
+                      syncedOnBoot.mastiBaseUserId,
+                    ],
+                    restoredBootBio,
+                  );
+                }
+                if (syncedOnBoot.socialLinks && typeof syncedOnBoot.socialLinks === 'object') {
+                  const restoredBootLinks = normalizeMastiSocialLinks(syncedOnBoot.socialLinks);
+                  setInstagram(restoredBootLinks.instagram);
+                  setYoutube(restoredBootLinks.youtube);
+                  setFacebook(restoredBootLinks.facebook);
+                  setTwitter(restoredBootLinks.twitter);
+                  setWebsite(restoredBootLinks.website);
+                  setWhatsapp(restoredBootLinks.whatsapp);
+                  setTelegram(restoredBootLinks.telegram);
+                }
+              }
               if (
                 (isMasterAdmin || syncedOnBoot?.mastiBaseUserId) &&
                 appAuth.currentUser?.uid === accountId
@@ -18917,24 +19038,30 @@ useEffect(() => {
           setName(nextName);
         }
         const nextBio = typeof detail.bio === 'string' ? detail.bio.trim() : '';
-        if (nextBio && !String(liveFields.bio || '').trim()) {
-          const lockedEventBio = readPermanentUserBioEntry([
-            detail.uid,
-            detail.email,
-            detail.userId,
-            liveFields.mastiBaseUserId,
-          ]);
-          if (!lockedEventBio) {
-            setBio(nextBio);
-          }
+        if (detail.hasServerBio === true) {
+          setBio(nextBio);
+          savePermanentUserBio(
+            [
+              detail.uid,
+              detail.email,
+              detail.userId,
+              detail.mastiBaseUserId || liveFields.mastiBaseUserId,
+            ],
+            nextBio,
+          );
+        } else if (nextBio && !String(liveFields.bio || '').trim()) {
+          setBio(nextBio);
         }
         const links = detail.socialLinks;
         if (links && typeof links === 'object') {
-          if (links.instagram && !String(liveFields.instagram || '').trim()) setInstagram(String(links.instagram).trim());
-          if (links.youtube && !String(liveFields.youtube || '').trim()) setYoutube(String(links.youtube).trim());
-          if (links.facebook && !String(liveFields.facebook || '').trim()) setFacebook(String(links.facebook).trim());
-          if (links.website && !String(liveFields.website || '').trim()) setWebsite(String(links.website).trim());
-          if (links.whatsapp && !String(liveFields.whatsapp || '').trim()) setWhatsapp(String(links.whatsapp).trim());
+          const normalizedLinks = normalizeMastiSocialLinks(links);
+          setInstagram(normalizedLinks.instagram);
+          setYoutube(normalizedLinks.youtube);
+          setFacebook(normalizedLinks.facebook);
+          setTwitter(normalizedLinks.twitter);
+          setWebsite(normalizedLinks.website);
+          setWhatsapp(normalizedLinks.whatsapp);
+          setTelegram(normalizedLinks.telegram);
         }
         if (detail.isVerified) {
           ownVerificationFetchedRef.current = true;
@@ -19219,14 +19346,30 @@ useEffect(() => {
       if (!remoteProfile) remoteProfile = fallbackStubProfile;
       if (!remoteProfile || isCancelled?.()) return;
 
+      const bioLookupTarget = String(
+        remoteProfile.mastiBaseUserId ||
+          remoteProfile.id ||
+          remoteProfile.email ||
+          selectedProfileLookupCandidates[0] ||
+          '',
+      ).trim();
+      const quickBioRes = bioLookupTarget
+        ? await getMastiBaseUserBio(bioLookupTarget, {
+            uid: appAuth.currentUser?.uid || undefined,
+            email: appAuth.currentUser?.email || undefined,
+            mastiBaseUserId: currentIdentityRef.current?.mastiBaseUserId || undefined,
+            userId: currentIdentityRef.current?.userId || undefined,
+          }).catch(() => null)
+        : null;
+      if (isCancelled?.()) return;
+
       const isMasterAdminProfile =
         isMasterCreatorAdminRecord(remoteProfile) ||
         selectedProfileLookupCandidates.some((c) => isMasterCreatorAdminIdentity(c));
       const adminPerm = isMasterAdminProfile ? readMasterAdminPermanentProfile() : null;
-      const remoteSocialLinks = {
-        ...(adminPerm?.socialLinks ?? {}),
-        ...(remoteProfile.socialLinks ?? {}),
-      };
+      const remoteSocialLinks = normalizeMastiSocialLinks(
+        quickBioRes ? quickBioRes.socialLinks : (remoteProfile.socialLinks ?? {}),
+      );
       const rawRemoteAvatar = normalizeMastiAvatarUrl(
         remoteProfile.avatarUrl ??
           remoteProfile.profileImage ??
@@ -19408,30 +19551,10 @@ useEffect(() => {
                 current.avatarUrl ??
                 current.profilePic,
             ));
-        const socialLinks = {
-          ...(currentProfile.socialLinks ?? {}),
-          ...(current.socialLinks ?? {}),
-          ...remoteSocialLinks,
-        };
-        const lockedProfileBio = readPermanentUserBioEntry([
-          current.accountId,
-          current.email,
-          current.userId,
-          current.username,
-          current.backendUserId,
-          remoteProfile.id,
-          remoteProfile.mastiBaseUserId,
-          ...(isMasterAdminProfile ? MASTER_CREATOR_ADMIN_LEGACY_ALIASES : []),
-        ]);
-        const remoteBioTrimmed = typeof remoteProfile.bio === 'string' ? remoteProfile.bio.trim() : '';
-        const currentBioTrimmed = String(current.bio ?? currentProfile.bio ?? '').trim();
-        const bio = lockedProfileBio
-          ? lockedProfileBio.bio
-          : (
-              remoteBioTrimmed ||
-              currentBioTrimmed ||
-              (isMasterAdminProfile ? adminPerm?.bio || MASTER_CREATOR_ADMIN_BIO : '')
-            ).trim();
+        const socialLinks = normalizeMastiSocialLinks(remoteSocialLinks);
+        const bio = quickBioRes
+          ? quickBioRes.bio
+          : (typeof remoteProfile.bio === 'string' ? remoteProfile.bio.trim() : '');
         const name = remoteName || cleanDisplayName(current.name || currentProfile.name || '', '') || cleanDisplayName(remoteHandle || current.user || '', 'Masti Creator');
 
         const fallbackCurrentHandle = pickBestUiHandle(current, '');
@@ -19455,31 +19578,13 @@ useEffect(() => {
           : resolvedRemoteBackendId ||
             current.mastiBaseUserId ||
             current.backendUserId;
-        const nextInstagram =
-          remoteSocialLinks.instagram ||
-          current.instagram ||
-          currentProfile.socialLinks?.instagram ||
-          '';
-        const nextYoutube =
-          remoteSocialLinks.youtube ||
-          current.youtube ||
-          currentProfile.socialLinks?.youtube ||
-          '';
-        const nextFacebook =
-          remoteSocialLinks.facebook ||
-          current.facebook ||
-          currentProfile.socialLinks?.facebook ||
-          '';
-        const nextWebsite =
-          remoteSocialLinks.website ||
-          current.website ||
-          currentProfile.socialLinks?.website ||
-          '';
-        const nextWhatsapp =
-          remoteSocialLinks.whatsapp ||
-          current.whatsapp ||
-          currentProfile.socialLinks?.whatsapp ||
-          '';
+        const nextInstagram = socialLinks.instagram;
+        const nextYoutube = socialLinks.youtube;
+        const nextFacebook = socialLinks.facebook;
+        const nextTwitter = socialLinks.twitter;
+        const nextWebsite = socialLinks.website;
+        const nextWhatsapp = socialLinks.whatsapp;
+        const nextTelegram = socialLinks.telegram;
         const nextRemoteFollowers = allowLiveFollowCountUpdate
           ? (remoteFollowersCount ?? current.remoteFollowersCount)
           : (current.remoteFollowersCount ?? remoteFollowersCount);
@@ -19536,8 +19641,10 @@ useEffect(() => {
           current.instagram === nextInstagram &&
           current.youtube === nextYoutube &&
           current.facebook === nextFacebook &&
+          current.twitter === nextTwitter &&
           current.website === nextWebsite &&
           current.whatsapp === nextWhatsapp &&
+          current.telegram === nextTelegram &&
           current.remoteFollowersCount === nextRemoteFollowers &&
           current.remoteFollowingCount === nextRemoteFollowing &&
           current.remotePostsCount === nextRemotePosts &&
@@ -19571,8 +19678,10 @@ useEffect(() => {
           instagram: nextInstagram,
           youtube: nextYoutube,
           facebook: nextFacebook,
+          twitter: nextTwitter,
           website: nextWebsite,
           whatsapp: nextWhatsapp,
+          telegram: nextTelegram,
           ...(typeof nextRemoteFollowers === 'number' ? { followers: nextRemoteFollowers, followersCount: nextRemoteFollowers, remoteFollowersCount: nextRemoteFollowers } : {}),
           ...(typeof nextRemoteFollowing === 'number' ? { following: nextRemoteFollowing, followingCount: nextRemoteFollowing, remoteFollowingCount: nextRemoteFollowing } : {}),
           ...(typeof nextRemotePosts === 'number' ? { postsCount: nextRemotePosts, remotePostsCount: nextRemotePosts } : {}),
@@ -21321,11 +21430,7 @@ useEffect(() => {
       effectiveMastiBaseUserId,
       ...(isMasterAdmin ? MASTER_CREATOR_ADMIN_LEGACY_ALIASES : []),
     ]);
-    const effectiveBio = lockedOwnBio
-      ? lockedOwnBio.bio
-      : isMasterAdmin
-        ? (bio || readMasterAdminPermanentProfile().bio || MASTER_CREATOR_ADMIN_BIO)
-        : bio;
+    const effectiveBio = lockedOwnBio ? lockedOwnBio.bio : bio;
     const effectiveEmail = isMasterAdmin
       ? MASTER_CREATOR_ADMIN_EMAIL
       : (currentEmail || undefined);
@@ -24025,6 +24130,7 @@ useEffect(() => {
       const email =
         (appAuth.currentUser?.email || storedAuthUser?.email || '').trim().toLowerCase() ||
         `${accountId}@masti.in`;
+      const effectiveEmail = email;
 
       setIsSavingProfile(true);
       lastLocalDpSaveAtRef.current = Date.now();
@@ -24080,6 +24186,17 @@ useEffect(() => {
           console.warn('[Profile] Username availability lookup failed:', error);
         }
       }
+
+      const trimmedBioOnSave = bio.trim();
+      const socialLinksToSave = normalizeMastiSocialLinks({
+        instagram,
+        youtube,
+        facebook,
+        twitter,
+        website,
+        whatsapp,
+        telegram,
+      });
 
       // Save the editable profile fields to the account-scoped device snapshot
       // before waiting on network services. This makes Save Profile durable
@@ -24141,18 +24258,21 @@ useEffect(() => {
         name: savedName,
         username: savedHandle,
         userId: savedHandle,
-        bio: bio.trim(),
+        bio: localSnapshot.bio ?? '',
+        hasCustomBio: Boolean(localSnapshot.hasCustomBio),
         profileImage: profileImage || localSnapshot.profileImage || '',
         profileImageSyncPending: Boolean(profileImageSyncPending || profileImageUploadUri),
         profileImageUploadUri: profileImageUploadUri || null,
         profileImageBeforeUpload: profileImageUploadUri
           ? profileImageBeforeUploadRef.current || ''
           : null,
-        youtube: youtube.trim(),
-        instagram: instagram.trim(),
-        facebook: facebook.trim(),
-        website: website.trim(),
-        whatsapp: whatsapp.trim(),
+        youtube: localSnapshot.youtube ?? '',
+        instagram: localSnapshot.instagram ?? '',
+        facebook: localSnapshot.facebook ?? '',
+        twitter: localSnapshot.twitter ?? '',
+        website: localSnapshot.website ?? '',
+        whatsapp: localSnapshot.whatsapp ?? '',
+        telegram: localSnapshot.telegram ?? '',
       };
       try {
         await saveProfileCoreRecord(accountId, {
@@ -24161,16 +24281,10 @@ useEffect(() => {
           name: savedName,
           username: savedHandle,
           userId: savedHandle,
-          bio: bio.trim(),
           profileImage: profileSnapshot.profileImage,
           profileImageSyncPending: profileSnapshot.profileImageSyncPending,
           mastiBaseUserId: mastiBaseUserId || '',
           isVerified,
-          youtube: youtube.trim(),
-          instagram: instagram.trim(),
-          facebook: facebook.trim(),
-          website: website.trim(),
-          whatsapp: whatsapp.trim(),
         });
         deviceProfileSaved = true;
       } catch (error) {
@@ -24245,16 +24359,10 @@ useEffect(() => {
               name: savedName,
               username: savedHandle,
               userId: savedHandle,
-              bio: bio.trim(),
               profileImage: avatarUrl,
               profileImageSyncPending: true,
               mastiBaseUserId: mastiBaseUserId || '',
               isVerified,
-              youtube: youtube.trim(),
-              instagram: instagram.trim(),
-              facebook: facebook.trim(),
-              website: website.trim(),
-              whatsapp: whatsapp.trim(),
             });
           } catch (error) {
             console.warn('[Profile] Uploaded photo URL could not be saved to the compact backup:', error);
@@ -24268,16 +24376,10 @@ useEffect(() => {
               name: savedName,
               username: savedHandle,
               userId: savedHandle,
-              bio: bio.trim(),
               profileImage: avatarUrl,
               profileImageSyncPending: true,
               profileImageUploadUri: avatarUploadError ? pendingLocalAvatar : null,
               profileImageBeforeUpload: avatarUploadError ? profileImageBeforeUploadRef.current || '' : null,
-              youtube: youtube.trim(),
-              instagram: instagram.trim(),
-              facebook: facebook.trim(),
-              website: website.trim(),
-              whatsapp: whatsapp.trim(),
             }));
           } catch (error) {
             console.warn('[Profile] Uploaded photo URL could not be cached locally:', error);
@@ -24294,6 +24396,48 @@ useEffect(() => {
         : '';
 
       const fbTokenOnSave = await getCurrentFirebaseIdToken();
+      const targetUserIdForBio =
+        mastiBaseUserId ||
+        (!/@(masti\.in|mastiapp\.io|phone\.firebase\.masti\.in)$/i.test(email) ? email : savedHandle) ||
+        accountId;
+      const bioSaveRes = await saveMastiBaseBioAndSocialLinks({
+        bio: trimmedBioOnSave,
+        socialLinks: socialLinksToSave,
+        userIdOrEmail: targetUserIdForBio,
+        uid: accountId,
+        email,
+        mastiBaseUserId: mastiBaseUserId || undefined,
+        ...(fbTokenOnSave ? { firebaseIdToken: fbTokenOnSave } : {}),
+      });
+      if (!bioSaveRes.ok) {
+        Alert.alert(
+          'Profile save failed',
+          bioSaveRes.error || 'Could not save bio and social links. Please check your connection and try again.',
+        );
+        return;
+      }
+
+      const syncedBio = bioSaveRes.bio;
+      const syncedSocial = bioSaveRes.socialLinks;
+      const syncedInstagram = syncedSocial.instagram;
+      const syncedYoutube = syncedSocial.youtube;
+      const syncedFacebook = syncedSocial.facebook;
+      const syncedTwitter = syncedSocial.twitter;
+      const syncedWebsite = syncedSocial.website;
+      const syncedWhatsapp = syncedSocial.whatsapp;
+      const syncedTelegram = syncedSocial.telegram;
+
+      // Immediately reflect the server's saved bio & socialLinks in local state
+      setBio(syncedBio);
+      setInstagram(syncedInstagram);
+      setYoutube(syncedYoutube);
+      setFacebook(syncedFacebook);
+      setTwitter(syncedTwitter);
+      setWebsite(syncedWebsite);
+      setWhatsapp(syncedWhatsapp);
+      setTelegram(syncedTelegram);
+      editProfileOriginalBioRef.current = null;
+
       const writeSynced = await syncMastiBaseUser({
         email,
         firebaseUid: accountId,
@@ -24307,21 +24451,13 @@ useEffect(() => {
         avatarUrl: remoteCandidatePhoto || undefined,
         ...(pendingLocalAvatar ? { forceAvatarUpdate: true } : {}),
         isExplicitProfileEdit: true,
-        bio: bio.trim(),
-        socialLinks: {
-          instagram: instagram.trim(),
-          youtube: youtube.trim(),
-          facebook: facebook.trim(),
-          website: website.trim(),
-          whatsapp: whatsapp.trim(),
-        },
-      });
+        bio: syncedBio,
+        socialLinks: syncedSocial,
+      }).catch(() => null);
       const synced = writeSynced || {};
 
       const syncedName = isMasterAdmin ? MASTER_CREATOR_ADMIN_DISPLAY_NAME : savedName;
       const syncedHandle = isMasterAdmin ? MASTER_CREATOR_ADMIN_HANDLE : savedHandle;
-      // Always keep the exact bio written by the user (including empty string if cleared)
-      const syncedBio = bio.trim();
       savePermanentUserBio(
         [
           accountId,
@@ -24338,11 +24474,6 @@ useEffect(() => {
         ],
         syncedBio,
       );
-      const syncedInstagram = instagram.trim();
-      const syncedYoutube = youtube.trim();
-      const syncedFacebook = facebook.trim();
-      const syncedWebsite = website.trim();
-      const syncedWhatsapp = whatsapp.trim();
       const syncedMastiBaseUserId = isMasterAdmin
         ? MASTER_CREATOR_ADMIN_MASTIBASE_ID
         : synced.mastiBaseUserId || synced.id || mastiBaseUserId;
@@ -24415,8 +24546,8 @@ useEffect(() => {
           syncedMastiBaseUserId,
           synced.id,
           synced.mastiBaseUserId,
-          writeSynced.id,
-          writeSynced.mastiBaseUserId,
+          writeSynced?.id,
+          writeSynced?.mastiBaseUserId,
           ...(isMasterAdmin ? MASTER_CREATOR_ADMIN_LEGACY_ALIASES : []),
         ],
       );
@@ -24474,8 +24605,10 @@ useEffect(() => {
       setInstagram(syncedInstagram);
       setYoutube(syncedYoutube);
       setFacebook(syncedFacebook);
+      setTwitter(syncedTwitter);
       setWebsite(syncedWebsite);
       setWhatsapp(syncedWhatsapp);
+      setTelegram(syncedTelegram);
       const resolvedVerified = isMasterAdmin
         ? true
         : (parseMastiBaseVerifiedFlag(writeSynced?.isVerified) || isVerified === true);
@@ -24507,13 +24640,16 @@ useEffect(() => {
           mastiBaseUserId: syncedMastiBaseUserId || '',
           isVerified: resolvedVerified,
           bio: syncedBio,
+          hasCustomBio: true,
           profileImage: appAvatar,
           profileImageSyncPending: nextProfileImageSyncPending,
           youtube: syncedYoutube,
           instagram: syncedInstagram,
           facebook: syncedFacebook,
+          twitter: syncedTwitter,
           website: syncedWebsite,
           whatsapp: syncedWhatsapp,
+          telegram: syncedTelegram,
         });
       } catch (error) {
         console.warn('[Profile] Final compact profile backup could not be saved:', error);
@@ -24534,6 +24670,7 @@ useEffect(() => {
           mastiBaseUserId: syncedMastiBaseUserId || '',
           isVerified: resolvedVerified,
           bio: syncedBio,
+          hasCustomBio: true,
           profileImage: appAvatar,
           profileImageSyncPending: nextProfileImageSyncPending,
           profileImageUploadUri: avatarUploadError
@@ -24545,8 +24682,10 @@ useEffect(() => {
           youtube: syncedYoutube,
           instagram: syncedInstagram,
           facebook: syncedFacebook,
+          twitter: syncedTwitter,
           website: syncedWebsite,
           whatsapp: syncedWhatsapp,
+          telegram: syncedTelegram,
         };
         await AsyncStorage.setItem(storageKey, JSON.stringify(finalCachedProfile));
       } catch (error) {
@@ -24599,6 +24738,10 @@ useEffect(() => {
               instagram: syncedInstagram,
               youtube: syncedYoutube,
               facebook: syncedFacebook,
+              twitter: syncedTwitter,
+              website: syncedWebsite,
+              whatsapp: syncedWhatsapp,
+              telegram: syncedTelegram,
             }
           : video
       )));
@@ -41391,19 +41534,34 @@ setShowCamera(true);
                 </>
               );
             })()}
-            <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Bio</Text>
-            <TextInput value={bio} onChangeText={setBio} maxLength={150} multiline placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, height: 86, marginTop: 6, fontSize: 14, textAlignVertical: 'top', color: '#ffffff', backgroundColor: '#131317' }} />
-            <Text style={{ color: '#71717a', fontSize: 12, textAlign: 'right', marginTop: 4 }}>{bio.length}/150</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 15 }}>
+              <Text style={{ color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Bio</Text>
+              {bio.length > 0 ? (
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+                  onPress={() => setBio('')}
+                >
+                  <Text style={{ color: '#f87171', fontSize: 12.5, fontWeight: '600' }}>Clear</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <TextInput value={bio} onChangeText={setBio} maxLength={300} multiline placeholder="Write your bio..." placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, height: 96, marginTop: 6, fontSize: 14, textAlignVertical: 'top', color: '#ffffff', backgroundColor: '#131317' }} />
+            <Text style={{ color: '#71717a', fontSize: 12, textAlign: 'right', marginTop: 4 }}>{bio.length}/300</Text>
             <Text style={{ marginTop: 12, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>YouTube</Text>
             <TextInput value={youtube} onChangeText={setYoutube} placeholder="YouTube Link" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
             <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Facebook</Text>
             <TextInput value={facebook} onChangeText={setFacebook} placeholder="Facebook Link" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
             <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Instagram</Text>
             <TextInput value={instagram} onChangeText={setInstagram} placeholder="Instagram Link" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
+            <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Twitter / X</Text>
+            <TextInput value={twitter} onChangeText={setTwitter} placeholder="Twitter / X Link" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
             <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Website</Text>
             <TextInput value={website} onChangeText={setWebsite} placeholder="Website URL" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
             <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>WhatsApp</Text>
             <TextInput value={whatsapp} onChangeText={setWhatsapp} placeholder="WhatsApp Link or Number" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
+            <Text style={{ marginTop: 15, color: '#9ca3af', fontSize: 13, fontWeight: '600' }}>Telegram</Text>
+            <TextInput value={telegram} onChangeText={setTelegram} placeholder="Telegram Link" placeholderTextColor="#71717a" style={{ borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', borderRadius: 14, padding: 13, marginTop: 6, color: '#ffffff', backgroundColor: '#131317' }} />
             <TouchableOpacity onPress={saveProfileToMastiBase} disabled={isSavingProfile} style={{ backgroundColor: '#a855f7', padding: 15, borderRadius: 16, marginTop: 25, marginBottom: 40, opacity: isSavingProfile ? 0.65 : 1 }}>
               {isSavingProfile ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
@@ -45129,16 +45287,18 @@ setShowCamera(true);
           ...(isOwnMasterAdmin ? MASTER_CREATOR_ADMIN_LEGACY_ALIASES : []),
         ]);
         if (lockedDisplayBio) return lockedDisplayBio.bio;
-        return isOwnMasterAdmin ? (bio || ownAdminPerm?.bio || MASTER_CREATOR_ADMIN_BIO) : bio;
+        return bio;
       })(),
       profileImage: goldenProfileImage,
       followers: mastiBaseOwnCounts?.followers ?? 0,
       following: mastiBaseOwnCounts?.following ?? 0,
-      youtube: isOwnMasterAdmin ? (youtube || ownAdminPerm?.youtube || '') : youtube,
-      instagram: isOwnMasterAdmin ? (instagram || ownAdminPerm?.instagram || '') : instagram,
-      facebook: isOwnMasterAdmin ? (facebook || ownAdminPerm?.facebook || '') : facebook,
+      youtube,
+      instagram,
+      facebook,
+      twitter,
       website,
       whatsapp,
+      telegram,
       backendUserId: isOwnMasterAdmin ? MASTER_CREATOR_ADMIN_MASTIBASE_ID : mastiBaseUserId,
       isVerified: isOwnMasterAdmin ? true : isVerified,
     };
@@ -45240,7 +45400,7 @@ setShowCamera(true);
                 mastiBaseUserId: MASTER_CREATOR_ADMIN_MASTIBASE_ID,
                 email: MASTER_CREATOR_ADMIN_EMAIL,
                 isVerified: true,
-                bio: currentProfileUser?.bio || selectedAdminPerm?.bio || MASTER_CREATOR_ADMIN_BIO,
+                bio: typeof currentProfileUser?.bio === 'string' ? currentProfileUser.bio.trim() : '',
               }
             : {
                 name: resolvedPublicName,
@@ -46263,7 +46423,23 @@ setShowCamera(true);
                 ? `${nameParts[0][0] || ''}${nameParts[1][0] || ''}`.toUpperCase()
                 : String(nameParts[0] || 'U').slice(0, 2).toUpperCase();
               const bioText = String(displayUser?.bio || '').trim();
-              const shouldTruncateBio = bioText.length > 42 || bioText.includes('\n');
+              const bioGraphemes: string[] = (() => {
+                if (!bioText) return [];
+                try {
+                  const SegmenterCtor = (Intl as any)?.Segmenter;
+                  if (typeof SegmenterCtor === 'function') {
+                    const segmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+                    return Array.from(segmenter.segment(bioText), (s: any) => String(s?.segment || ''));
+                  }
+                } catch {}
+                return Array.from(bioText);
+              })();
+              const shouldTruncateBio = isOwnProfile && (bioGraphemes.length > 50 || bioText.includes('\n'));
+              const collapsedBioText = (() => {
+                if (!shouldTruncateBio) return bioText;
+                const sliced = bioGraphemes.slice(0, 50).join('');
+                return sliced.split('\n')[0].trimEnd();
+              })();
 
               return (
                 <View style={{ backgroundColor: '#000', paddingBottom: 12 }}>
@@ -46464,8 +46640,10 @@ setShowCamera(true);
                               const currentSavedHandle = isPlaceholderProfileHandle(userId)
                                 ? '@newuser'
                                 : formatProfileHandle(userId);
+                              const currentDisplayBio = String(ownProfileData.bio ?? bio ?? '');
                               editProfileOriginalUserIdRef.current = currentSavedHandle;
-                              editProfileOriginalBioRef.current = bio;
+                              editProfileOriginalBioRef.current = currentDisplayBio;
+                              setBio(currentDisplayBio);
                               if (isPlaceholderProfileHandle(userId)) {
                                 setUserId('@newuser');
                               }
@@ -46524,15 +46702,14 @@ setShowCamera(true);
                       </TouchableOpacity>
                     )}
 
-                    {/* Bio Line (single-line truncated with ...more toggle) */}
+                    {/* Bio (50 chars preview with inline see more / less toggle) */}
                     {bioText ? (
                       <TouchableOpacity
                         activeOpacity={shouldTruncateBio ? 0.75 : 1}
                         onPress={() => shouldTruncateBio && setProfileBioExpanded((prev) => !prev)}
                         style={{
                           marginTop: 14,
-                          paddingHorizontal: 6,
-                          flexDirection: 'row',
+                          paddingHorizontal: 14,
                           alignItems: 'center',
                           justifyContent: 'center',
                         }}
@@ -46544,47 +46721,49 @@ setShowCamera(true);
                             textAlign: 'center',
                             fontWeight: '400',
                             lineHeight: 19,
-                            flexShrink: 1,
                           }}
-                          numberOfLines={profileBioExpanded ? undefined : 1}
                         >
-                          {bioText}
+                          {profileBioExpanded || !shouldTruncateBio ? bioText : `${collapsedBioText}...`}
+                          {shouldTruncateBio ? (
+                            <Text
+                              style={{
+                                color: '#FFFFFF',
+                                fontSize: 13.5,
+                                fontWeight: '700',
+                              }}
+                            >
+                              {profileBioExpanded ? '  less' : ' see more'}
+                            </Text>
+                          ) : null}
                         </Text>
-                        {shouldTruncateBio ? (
-                          <Text
-                            style={{
-                              color: '#FFFFFF',
-                              fontSize: 13.5,
-                              fontWeight: '700',
-                              marginLeft: 6,
-                            }}
-                          >
-                            {profileBioExpanded ? 'less' : '...more'}
-                          </Text>
-                        ) : null}
                       </TouchableOpacity>
                     ) : null}
 
                     {/* Social Icons Row */}
-                    {(displayUser?.youtube || displayUser?.instagram || displayUser?.facebook || displayUser?.website || displayUser?.whatsapp) ? (
-                      <View style={{ flexDirection: 'row', marginTop: 10, justifyContent: 'center', gap: 22, alignItems: 'center' }}>
+                    {(displayUser?.youtube || displayUser?.instagram || displayUser?.facebook || displayUser?.twitter || displayUser?.website || displayUser?.whatsapp || displayUser?.telegram) ? (
+                      <View style={{ flexDirection: 'row', marginTop: 10, justifyContent: 'center', gap: 20, alignItems: 'center', flexWrap: 'wrap' }}>
                         {displayUser?.facebook ? (
-                          <TouchableOpacity onPress={() => Linking.openURL(displayUser.facebook)}>
+                          <TouchableOpacity onPress={() => Linking.openURL(normalizeExternalLinkUrl(displayUser.facebook))}>
                             <FontAwesome name="facebook-square" size={21} color="#1877F2" />
                           </TouchableOpacity>
                         ) : null}
                         {displayUser?.youtube ? (
-                          <TouchableOpacity onPress={() => Linking.openURL(displayUser.youtube)}>
+                          <TouchableOpacity onPress={() => Linking.openURL(normalizeExternalLinkUrl(displayUser.youtube))}>
                             <FontAwesome name="youtube-play" size={21} color="#FF0000" />
                           </TouchableOpacity>
                         ) : null}
                         {displayUser?.instagram ? (
-                          <TouchableOpacity onPress={() => Linking.openURL(displayUser.instagram)}>
+                          <TouchableOpacity onPress={() => Linking.openURL(normalizeExternalLinkUrl(displayUser.instagram))}>
                             <FontAwesome name="instagram" size={21} color="#E1306C" />
                           </TouchableOpacity>
                         ) : null}
+                        {displayUser?.twitter ? (
+                          <TouchableOpacity onPress={() => Linking.openURL(normalizeExternalLinkUrl(displayUser.twitter))}>
+                            <FontAwesome name="twitter" size={21} color="#1DA1F2" />
+                          </TouchableOpacity>
+                        ) : null}
                         {displayUser?.website ? (
-                          <TouchableOpacity onPress={() => Linking.openURL(displayUser.website)}>
+                          <TouchableOpacity onPress={() => Linking.openURL(normalizeExternalLinkUrl(displayUser.website))}>
                             <Ionicons name="globe-outline" size={21} color="#38BDF8" />
                           </TouchableOpacity>
                         ) : null}
@@ -46599,6 +46778,19 @@ setShowCamera(true);
                             }}
                           >
                             <FontAwesome name="whatsapp" size={21} color="#25D366" />
+                          </TouchableOpacity>
+                        ) : null}
+                        {displayUser?.telegram ? (
+                          <TouchableOpacity
+                            onPress={() => {
+                              const rawTg = String(displayUser.telegram || '').trim();
+                              const tgUrl = /^https?:\/\//i.test(rawTg)
+                                ? rawTg
+                                : `https://t.me/${rawTg.replace(/^@+/, '')}`;
+                              void Linking.openURL(tgUrl);
+                            }}
+                          >
+                            <FontAwesome name="telegram" size={21} color="#26A5E4" />
                           </TouchableOpacity>
                         ) : null}
                       </View>

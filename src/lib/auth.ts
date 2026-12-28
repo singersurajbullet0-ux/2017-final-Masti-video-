@@ -564,9 +564,25 @@ export async function syncUserWithMastiBase(firebaseUser: any) {
       ? MASTER_CREATOR_ADMIN_USERNAME
       : String(loginJson?.user?.username || rawHandle || '').trim().replace(/^@+/, '');
     const recoveredHandle = recoveredUsername ? `@${recoveredUsername}` : resolvedHandle;
-    const recoveredBio = String(loginJson?.user?.bio ?? loginJson?.data?.bio ?? '').trim();
-    const recoveredSocialLinks =
+    const hasServerBio =
+      typeof loginJson?.user?.bio === 'string' || typeof loginJson?.data?.bio === 'string';
+    const recoveredBio = hasServerBio
+      ? String(loginJson?.user?.bio ?? loginJson?.data?.bio ?? '').trim()
+      : '';
+    const rawRecoveredSocialLinks =
       loginJson?.user?.socialLinks || loginJson?.data?.socialLinks || undefined;
+    const recoveredSocialLinks =
+      rawRecoveredSocialLinks && typeof rawRecoveredSocialLinks === 'object'
+        ? {
+            instagram: String(rawRecoveredSocialLinks.instagram ?? '').trim(),
+            youtube: String(rawRecoveredSocialLinks.youtube ?? '').trim(),
+            facebook: String(rawRecoveredSocialLinks.facebook ?? '').trim(),
+            twitter: String(rawRecoveredSocialLinks.twitter ?? '').trim(),
+            website: String(rawRecoveredSocialLinks.website ?? '').trim(),
+            whatsapp: String(rawRecoveredSocialLinks.whatsapp ?? '').trim(),
+            telegram: String(rawRecoveredSocialLinks.telegram ?? '').trim(),
+          }
+        : undefined;
     const recoveredVerified = isMasterAdmin
       ? true
       : Boolean(loginJson?.user?.isVerified ?? loginJson?.data?.isVerified);
@@ -595,16 +611,19 @@ export async function syncUserWithMastiBase(firebaseUser: any) {
                 parsed.profileImage = finalSyncedAvatar;
                 changed = true;
               }
-              if (recoveredBio && !parsed.bio) {
+              if (hasServerBio) {
                 parsed.bio = recoveredBio;
+                parsed.hasCustomBio = true;
                 changed = true;
               }
-              if (recoveredSocialLinks && typeof recoveredSocialLinks === 'object') {
-                parsed.instagram = parsed.instagram || recoveredSocialLinks.instagram || '';
-                parsed.youtube = parsed.youtube || recoveredSocialLinks.youtube || '';
-                parsed.facebook = parsed.facebook || recoveredSocialLinks.facebook || '';
-                parsed.website = parsed.website || recoveredSocialLinks.website || '';
-                parsed.whatsapp = parsed.whatsapp || recoveredSocialLinks.whatsapp || '';
+              if (recoveredSocialLinks) {
+                parsed.instagram = recoveredSocialLinks.instagram;
+                parsed.youtube = recoveredSocialLinks.youtube;
+                parsed.facebook = recoveredSocialLinks.facebook;
+                parsed.twitter = recoveredSocialLinks.twitter;
+                parsed.website = recoveredSocialLinks.website;
+                parsed.whatsapp = recoveredSocialLinks.whatsapp;
+                parsed.telegram = recoveredSocialLinks.telegram;
                 changed = true;
               }
               if (changed) {
@@ -625,14 +644,16 @@ export async function syncUserWithMastiBase(firebaseUser: any) {
             ...(finalSyncedAvatar && (!existingCore.profileImage || remoteMbAvatar)
               ? { profileImage: finalSyncedAvatar }
               : {}),
-            ...(existingCore.bio ? {} : recoveredBio ? { bio: recoveredBio } : {}),
-            ...(recoveredSocialLinks && typeof recoveredSocialLinks === 'object'
+            ...(hasServerBio ? { bio: recoveredBio, hasCustomBio: true } : {}),
+            ...(recoveredSocialLinks
               ? {
-                  instagram: existingCore.instagram || recoveredSocialLinks.instagram || '',
-                  youtube: existingCore.youtube || recoveredSocialLinks.youtube || '',
-                  facebook: existingCore.facebook || recoveredSocialLinks.facebook || '',
-                  website: existingCore.website || recoveredSocialLinks.website || '',
-                  whatsapp: existingCore.whatsapp || recoveredSocialLinks.whatsapp || '',
+                  instagram: recoveredSocialLinks.instagram,
+                  youtube: recoveredSocialLinks.youtube,
+                  facebook: recoveredSocialLinks.facebook,
+                  twitter: recoveredSocialLinks.twitter,
+                  website: recoveredSocialLinks.website,
+                  whatsapp: recoveredSocialLinks.whatsapp,
+                  telegram: recoveredSocialLinks.telegram,
                 }
               : {}),
             ...(recoveredVerified ? { isVerified: true } : {}),
@@ -649,7 +670,8 @@ export async function syncUserWithMastiBase(firebaseUser: any) {
                 userId: recoveredHandle,
                 name: recoveredName,
                 avatarUrl: finalSyncedAvatar || undefined,
-                bio: recoveredBio || undefined,
+                bio: hasServerBio ? recoveredBio : undefined,
+                hasServerBio,
                 socialLinks: recoveredSocialLinks,
                 isVerified: recoveredVerified,
                 loginData: loginJson?.data || undefined,
@@ -1561,31 +1583,8 @@ export const signOutUser = async () => {
     logoutUserId = String(authHdrs['x-user-id'] || '').trim();
   } catch {}
 
-  try {
-    const uid = String(prevUser?.uid || auth?.currentUser?.uid || '').trim();
-    const email = String(prevUser?.email || auth?.currentUser?.email || '').trim().toLowerCase();
-    if (isMasterCreatorAdminIdentity(uid, email)) {
-      const coreRaw = uid ? localStorage.getItem(`@masti_profile_core_${uid}`) : null;
-      const profRaw = uid ? localStorage.getItem(`@masti_profile_${uid}`) : null;
-      const core = coreRaw ? JSON.parse(coreRaw) : {};
-      const prof = profRaw ? JSON.parse(profRaw) : {};
-      const dp =
-        (uid ? localStorage.getItem(`@masti_profile_dp_${uid}`) : '') ||
-        core?.profileImage ||
-        prof?.profileImage ||
-        (uid && localStorage.getItem('@masti_last_dp_uid') === uid
-          ? localStorage.getItem('@masti_saved_profile_dp') || ''
-          : '') ||
-        '';
-      saveMasterAdminPermanentProfile({
-        bio: core?.bio || prof?.bio || MASTER_CREATOR_ADMIN_BIO,
-        profileImage: dp,
-        youtube: core?.youtube || prof?.youtube || '',
-        instagram: core?.instagram || prof?.instagram || '',
-        facebook: core?.facebook || prof?.facebook || '',
-      });
-    }
-  } catch {}
+  // Do NOT persist cached bio/socialLinks globally on logout; each account
+  // strictly fetches its own bio, socialLinks, and mb_token from MastiBase on login.
 
   // Notify MastiBase logout endpoint using active Bearer token, then clear ONLY session tokens
   // (never delete saved profile, DP, videos, followers, or wallet caches on logout)
@@ -1721,7 +1720,7 @@ export const loadOrCreateUserProfile = async (accountIdOrUser: any, savedData?: 
     name: savedData?.name || storedCore?.name || storedUser?.name || userObj.displayName || 'Masti Creator',
     email: savedData?.email || storedCore?.email || storedUser?.email || userObj.email || '',
     profileImageUploadUri: savedData?.profileImageUploadUri || storedUser?.profileImageUploadUri || null,
-    bio: savedData?.bio ?? storedCore?.bio ?? storedUser?.bio ?? 'Short video creator on Masti 🇮🇳',
+    bio: savedData?.bio ?? storedCore?.bio ?? storedUser?.bio ?? '',
     likes: 0,
     isVerified: Boolean(savedData?.isVerified ?? storedCore?.isVerified ?? storedUser?.isVerified ?? false),
     youtube: savedData?.youtube || storedCore?.youtube || storedUser?.youtube || '',
@@ -1739,14 +1738,16 @@ export const loadOrCreateUserProfile = async (accountIdOrUser: any, savedData?: 
           username: MASTER_CREATOR_ADMIN_USERNAME,
           isVerified: true,
           bio:
-            savedData?.bio ||
-            storedCore?.bio ||
-            storedUser?.bio ||
-            permanentAdmin?.bio ||
-            MASTER_CREATOR_ADMIN_BIO,
-          youtube: savedData?.youtube || storedCore?.youtube || storedUser?.youtube || permanentAdmin?.youtube || '',
-          instagram: savedData?.instagram || storedCore?.instagram || storedUser?.instagram || permanentAdmin?.instagram || '',
-          facebook: savedData?.facebook || storedCore?.facebook || storedUser?.facebook || permanentAdmin?.facebook || '',
+            typeof savedData?.bio === 'string'
+              ? savedData.bio
+              : typeof storedCore?.bio === 'string'
+                ? storedCore.bio
+                : typeof storedUser?.bio === 'string'
+                  ? storedUser.bio
+                  : '',
+          youtube: savedData?.youtube || storedCore?.youtube || storedUser?.youtube || '',
+          instagram: savedData?.instagram || storedCore?.instagram || storedUser?.instagram || '',
+          facebook: savedData?.facebook || storedCore?.facebook || storedUser?.facebook || '',
           previousHandles: Array.from(
             new Set([
               MASTER_CREATOR_ADMIN_HANDLE,
